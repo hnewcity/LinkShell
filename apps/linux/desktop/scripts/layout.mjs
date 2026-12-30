@@ -101,7 +101,7 @@ export function desktopEntry(exec) {
     'Icon=linkshell',
     'Terminal=false',
     'Categories=Development;Utility;',
-    'StartupWMClass=LinkShell',
+    'StartupWMClass=linkshell',
     'StartupNotify=true',
     'MimeType=x-scheme-handler/linkshell;',
   ].join('\n') + '\n';

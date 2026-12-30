@@ -166,7 +166,7 @@ export function desktopEntry(options: { exec: string; args?: string[]; autostart
     "Icon=linkshell",
     "Terminal=false",
     "Categories=Development;Utility;",
-    "StartupWMClass=LinkShell",
+    "StartupWMClass=linkshell",
     "StartupNotify=true",
   ];
   if (options.autostart) lines.push("X-GNOME-Autostart-enabled=true", "X-GNOME-Autostart-Delay=3");

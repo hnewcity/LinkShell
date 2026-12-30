@@ -19,6 +19,8 @@ test('the runtime keeps this architecture only and no bundled agent binary', () 
 test('the .deb names its architecture and the desktop entry quotes its path', () => {
   assert.match(debControl({ version: '1.2.3', arch: 'x64', installedSizeKb: 1 }), /^Architecture: amd64$/m);
   assert.match(desktopEntry('/a b/linkshell'), /^Exec="\/a b\/linkshell" %U$/m);
+  // Electron's app id and WM_CLASS on Linux: what docks match a window to this entry by.
+  assert.match(desktopEntry('/x'), /^StartupWMClass=linkshell$/m);
 });
 
 test('the glibc a binary needs is its newest symbol version', () => {
