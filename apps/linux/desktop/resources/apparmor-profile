@@ -1,0 +1,10 @@
+# Lets Chromium's sandbox create the user namespaces it needs where unprivileged ones are
+# restricted (Ubuntu 24.04+). Like Chrome's and VS Code's: it confines nothing else.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile linkshell /opt/LinkShell/linkshell-desktop flags=(unconfined) {
+  userns,
+
+  include if exists <local/linkshell>
+}

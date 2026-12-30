@@ -167,6 +167,10 @@ export async function runUpgrade(current: string, options: { check?: boolean } =
       process.stderr.write("  Windows 桌面版请通过新版安装包一起更新 App、CLI 和 Host：\n  https://github.com/LiuTianjie/LinkShell/releases\n");
       return;
     }
+    if (process.platform === "linux") {
+      process.stderr.write("  Linux 桌面版请在 App 的 设置 › 更新 中更新（AppImage 会自动替换），或下载新版 .deb / 压缩包，App、CLI 和 Host 会一起更新：\n  https://github.com/LiuTianjie/LinkShell/releases\n");
+      return;
+    }
     execFileSync("/usr/bin/open", ["-n", "-a", app, "--args", "--dashboard", "--check-updates", "--home", linkshellDir()]);
     process.stderr.write("  已打开 LinkShell 软件更新；App、内置 CLI 和 Host 将一起更新。\n");
     return;

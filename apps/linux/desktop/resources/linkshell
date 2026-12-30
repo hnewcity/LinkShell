@@ -1,0 +1,4 @@
+#!/bin/sh
+# The bundled CLI: this install's own Node and LinkShell, whatever else is on PATH.
+here="$(dirname "$(readlink -f "$0")")"
+exec "$here/runtime/node" "$here/runtime/cli/dist/cli/src/index.js" "$@"

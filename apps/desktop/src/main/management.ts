@@ -176,7 +176,8 @@ export class Management {
   }
 
   async standaloneInfo(): Promise<Record<string, unknown> | undefined> {
-    const file = this.runtime.bundle ? join(this.runtime.bundle, "Contents/Resources/standalone.json") : this.runtime.folder ? join(this.runtime.folder, "standalone.json") : undefined;
+    const folder = this.runtime.folder ?? this.runtime.linux?.root;
+    const file = this.runtime.bundle ? join(this.runtime.bundle, "Contents/Resources/standalone.json") : folder ? join(folder, "standalone.json") : undefined;
     if (!file) return undefined;
     try { return JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>; }
     catch { return undefined; }

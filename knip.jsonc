@@ -114,6 +114,12 @@
       // Xcode's toolchain, not an npm package.
       "ignoreBinaries": ["swift"]
     },
+    "apps/linux/desktop": {
+      "entry": ["scripts/*.mjs", "test/*.test.mjs"],
+      "project": ["scripts/**/*.mjs", "test/**/*.mjs"],
+      // Copied by update-e2e.mjs into a packaged app and run there.
+      "ignore": ["test/fixtures/**"]
+    },
     "apps/windows": {
       "entry": ["scripts/*.mjs", "test/*.test.mjs"],
       "project": ["scripts/**/*.mjs", "test/**/*.mjs"],

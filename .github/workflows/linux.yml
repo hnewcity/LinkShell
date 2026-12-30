@@ -1,10 +1,14 @@
-name: Linux native media engine
+name: Linux native media engine and desktop
 
 on:
   push:
     branches: [main]
     paths:
       - "apps/linux/**"
+      - "apps/desktop/**"
+      - "apps/desktop-ui/**"
+      - "packages/cli/**"
+      - "packages/host/**"
       - "packages/transport-rs/**"
       - "packages/host/src/linux*"
       - "packages/host/src/screen*"
@@ -14,6 +18,10 @@ on:
   pull_request:
     paths:
       - "apps/linux/**"
+      - "apps/desktop/**"
+      - "apps/desktop-ui/**"
+      - "packages/cli/**"
+      - "packages/host/**"
       - "packages/transport-rs/**"
       - "packages/host/src/linux*"
       - "packages/host/src/screen*"
@@ -76,3 +84,61 @@ jobs:
           path: |
             apps/linux/screen/target/release/linkshell-screen
             apps/linux/screen/target/release/linkshell-screen-linux-${{ matrix.arch }}.sha256
+
+  linux-desktop:
+    name: desktop packages (${{ matrix.arch }})
+    needs: linux-screen
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04: the packages may not ask for a newer glibc than it has.
+          - arch: x64
+            runs_on: ubuntu-22.04
+          - arch: arm64
+            runs_on: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: linkshell-screen-linux-${{ matrix.arch }}
+          path: screen
+      - name: Verify the screen engine
+        run: (cd screen && sha256sum -c "linkshell-screen-linux-${{ matrix.arch }}.sha256") && chmod +x screen/linkshell-screen
+      - name: Install Xvfb and runtime libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb dbus-x11 libx264-dev squashfs-tools
+      - name: Test the Linux pieces
+        run: |
+          pnpm -r --filter "./packages/*" build
+          pnpm --filter @linkshell/desktop exec tsc -p tsconfig.json
+          node --test apps/desktop/test/linux.test.mjs
+          pnpm --filter @linkshell/linux-desktop test
+      - name: Package AppImage, .deb and tarball
+        run: pnpm --filter @linkshell/linux-desktop build:standalone --check-glibc --screen "$PWD/screen/linkshell-screen"
+      - name: Smoke the AppImage and its self-update
+        run: |
+          image=$(ls artifacts/LinkShell-*-linux-${{ matrix.arch }}.AppImage)
+          APPIMAGE_EXTRACT_AND_RUN=1 node apps/linux/desktop/scripts/smoke.mjs "$image"
+          node apps/linux/desktop/scripts/update-e2e.mjs "$image"
+      - name: Smoke the installed .deb
+        run: |
+          sudo apt-get install -y ./artifacts/linkshell_*.deb
+          node apps/linux/desktop/scripts/smoke.mjs /opt/LinkShell
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LinkShell-Linux-${{ matrix.arch }}
+          path: |
+            artifacts/LinkShell-*-linux-*.AppImage
+            artifacts/LinkShell-*-linux-*.tar.gz
+            artifacts/linkshell_*.deb
+            artifacts/*.sha256

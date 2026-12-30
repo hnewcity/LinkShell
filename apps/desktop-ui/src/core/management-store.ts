@@ -23,6 +23,7 @@ import {
   openExternalUrl,
   postDesktopMessage,
   type DesktopAbout,
+  type LinuxScreenStatus,
   type MacVirtualMicStatus,
   type WindowsElevatedServiceStatus,
   type WindowsVirtualDisplayStatus,
@@ -443,6 +444,7 @@ export interface ManagementState {
     elevatedService?: WindowsElevatedServiceStatus;
     virtualDisplay?: WindowsVirtualDisplayStatus;
     virtualMic?: MacVirtualMicStatus;
+    linux?: LinuxScreenStatus;
   };
   elevatedServiceBusy: boolean;
   elevatedServiceMessage: ManagementMessage;
@@ -919,6 +921,7 @@ async function refreshPermissions() {
         elevatedService: value.elevatedService,
         virtualDisplay: value.virtualDisplay,
         virtualMic: value.virtualMic,
+        linux: value.linux,
       },
     });
   } catch {

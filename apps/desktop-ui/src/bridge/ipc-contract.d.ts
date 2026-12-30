@@ -140,6 +140,28 @@ export interface DesktopPermissions {
   elevatedService?: WindowsElevatedServiceStatus;
   virtualDisplay?: WindowsVirtualDisplayStatus;
   virtualMic?: MacVirtualMicStatus;
+  /** Linux: what `linkshell-screen --probe` found (nothing to grant ahead; Wayland asks on first view). */
+  linux?: LinuxScreenStatus;
+}
+
+export interface LinuxScreenStatus {
+  session: "wayland" | "x11" | "none";
+  /** `XDG_CURRENT_DESKTOP`, e.g. "ubuntu:GNOME". */
+  desktop?: string;
+  /** e.g. "wayland-pipewire-dmabuf", "x11-shm". */
+  captureBackend?: string;
+  /** e.g. "portal", "xtest", "uinput". */
+  inputBackend?: string;
+  /** "nvenc" | "vaapi" | "x264". */
+  encoder?: string;
+  /** The GPU or library doing the encoding. */
+  adapter?: string;
+  /** The encoder runs on the GPU. */
+  hardware: boolean;
+  hevc?: boolean;
+  audio?: boolean;
+  /** No `linkshell-screen`: the Host falls back to GStreamer/FFmpeg. */
+  helperMissing?: boolean;
 }
 
 export interface DesktopLoginItem {

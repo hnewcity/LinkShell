@@ -23,6 +23,8 @@ import { recordChildProcessCrash, recordRendererCrash } from "./crash-log.js";
 import { installEditingContextMenu } from "./editing-context-menu.js";
 import { FusionController } from "./fusion-controller.js";
 import { KeepAwake, normalizeKeepAwakeMode } from "./keep-awake.js";
+import { integrateAppImage, linuxDataDir, linuxLoginItem, recordAppImage, setLinuxLoginItem, syncAppImageRuntime } from "./linux-install.js";
+import { probeLinuxScreen } from "./linux-screen.js";
 import { localizeMainError, normalizeMainLocale, translateMain, type MainKey, type MainLocale } from "./locale.js";
 import { Management } from "./management.js";
 import { MdnsLanBrowser } from "./mdns-browser.js";
@@ -58,6 +60,9 @@ const TOOLBAR = 38;
 const TRAFFIC_LIGHTS = { x: 14, y: 11 };
 const MAC = process.platform === "darwin";
 const WINDOWS = process.platform === "win32";
+const LINUX = process.platform === "linux";
+/** Electron draws caption buttons over the page (`titleBarOverlay`) on Windows and Linux. */
+const OVERLAY = WINDOWS || LINUX;
 /** The page's own ground where the window is not translucent (`--ls-ground` L0). */
 const ground = () => (nativeTheme.shouldUseDarkColors ? "#161615" : "#f3f2ee");
 /** Windows draws its caption buttons over the page's 38 px title row (--chrome-h), dimming cleanly when unfocused. */
@@ -134,6 +139,7 @@ const trayMenu = new TrayMenuController({
 const updater = new UpdaterController({
   mac: MAC,
   windows: WINDOWS,
+  linux: LINUX,
   runtime,
   settings,
   appVersion: () => app.getVersion(),
@@ -314,7 +320,7 @@ function updateWindowSurface(force: unknown = false) {
     if (dark !== surfaceDark) {
       surfaceDark = dark;
       window.setBackgroundColor(ground());
-      if (WINDOWS) window.setTitleBarOverlay(overlay(window.isFocused()));
+      if (OVERLAY) window.setTitleBarOverlay(overlay(window.isFocused()));
     }
     if (forceSync || surfaceTranslucent !== false) {
       surfaceTranslucent = false;
@@ -518,6 +524,8 @@ function createWindow() {
       created.flashFrame(false);
       created.setTitleBarOverlay(overlay(true));
       windowsNativeScreen.raise();
+    } else if (LINUX && !created.isDestroyed()) {
+      created.setTitleBarOverlay(overlay(true));
     }
     syncImmersivePresentation();
     updateWindowSurface();
@@ -525,7 +533,7 @@ function createWindow() {
     updater.maybeAutoCheck();
   });
   window.on("blur", () => {
-    if (WINDOWS && !created.isDestroyed()) {
+    if (OVERLAY && !created.isDestroyed()) {
       created.setTitleBarOverlay(overlay(false));
     }
     syncImmersivePresentation();
@@ -1217,9 +1225,15 @@ const invokeHandlers: DesktopInvokeHandlers = {
   },
   about: async () => ({
     version: app.getVersion(), electron: process.versions.electron, standalone: runtime.standalone,
-    bundle: runtime.bundle ?? runtime.folder, home: runtime.home, info: await management.standaloneInfo(),
+    // Linux: the folder the Host runs from (an AppImage's copy), which is what the page compares `hostOwner` with.
+    bundle: runtime.bundle ?? runtime.folder ?? runtime.linuxRuntime, home: runtime.home, info: await management.standaloneInfo(),
   }),
   async permissions() {
+    if (LINUX) {
+      // Nothing to grant ahead: X11 needs nothing, and Wayland's portal asks on the first view.
+      const linux = await probeLinuxScreen(runtime.helper);
+      return { recording: !linux.helperMissing, control: !linux.helperMissing, notNeeded: true, linux };
+    }
     if (!WINDOWS) {
       const base = nativeModule?.permissions() ?? { recording: false, control: false, unavailable: true };
       const virtualMic = MAC ? await queryMacVirtualMic() : undefined;
@@ -1260,9 +1274,17 @@ const invokeHandlers: DesktopInvokeHandlers = {
     return { virtualMic };
   },
   openSetup: (params) => openSetup(params),
-  loginItem: () => nativeModule?.loginItem() ?? { enabled: windowsLoginItem() ?? app.getLoginItemSettings().openAtLogin, approval: false },
-  setLoginItem(params) {
+  loginItem: () => nativeModule?.loginItem() ?? (LINUX
+    ? { enabled: runtime.linux ? linuxLoginItem(runtime.linux) : false, approval: false }
+    : { enabled: windowsLoginItem() ?? app.getLoginItemSettings().openAtLogin, approval: false }),
+  async setLoginItem(params) {
     const enabled = params.enabled === true;
+    if (LINUX) {
+      // Electron has no login items on Linux: XDG autostart is what the desktops read.
+      if (!runtime.linux) throw desktopError("loginItemNeedsInstall", "开发模式下不能设置开机启动，请使用 LinkShell 安装包");
+      await setLinuxLoginItem(runtime.linux, enabled);
+      return { enabled: linuxLoginItem(runtime.linux), approval: false };
+    }
     if (nativeModule) { const failed = nativeModule.setLoginItem(enabled); if (failed) throw desktopError("loginItemFailed", `无法修改开机启动：${failed}`, { detail: failed }); }
     else if (WINDOWS) app.setLoginItemSettings({ openAtLogin: enabled, path: process.execPath, args: ["--hidden"], name: "LinkShell" });
     else app.setLoginItemSettings({ openAtLogin: enabled });
@@ -1274,8 +1296,8 @@ const invokeHandlers: DesktopInvokeHandlers = {
   },
   installCommand: async () => ({ path: await installCommand() }),
   async copyCommandPath() {
-    if (!runtime.folder) throw desktopError("notWindowsInstall", "当前不是 Windows 安装");
-    const path = join(runtime.folder, "linkshell.cmd");
+    const path = runtime.folder ? join(runtime.folder, "linkshell.cmd") : runtime.linuxRuntime ? join(runtime.linuxRuntime, "linkshell") : undefined;
+    if (!path) throw desktopError("notWindowsInstall", "当前不是 Windows 安装");
     await clipboard.writeText(path);
     return { path };
   },
@@ -1550,6 +1572,7 @@ async function openPath(params: Record<string, unknown>): Promise<{ ok: boolean 
 
 function openSetup(params?: Record<string, unknown>) {
   if (WINDOWS) throw desktopError("permissionsNotNeeded", "Windows 不需要单独授权屏幕录制和控制");
+  if (LINUX) throw desktopError("linuxPermissionsNotNeeded", "Linux 不需要提前授权；Wayland 会在第一次查看画面时由系统询问");
   const helper = runtime.bundle;
   if (!helper) throw desktopError("setupNeedsBuiltApp", "开发模式下请从 apps/mac 构建的 LinkShell.app 打开权限引导");
   const requested = params?.permission;
@@ -1807,8 +1830,9 @@ async function installCommand(): Promise<string> {
     const path = join(runtime.folder, "linkshell.cmd");
     throw desktopError("commandInInstallFolder", `可直接使用安装目录中的 ${path}`, { path });
   }
-  if (!runtime.standalone || !runtime.bundle) throw desktopError("notStandalone", "当前不是独立 App 安装");
   const link = join(app.getPath("home"), ".local/bin", "linkshell");
+  if (runtime.linuxRuntime && runtime.linux) return installCliSymlink(link, join(runtime.linuxRuntime, "linkshell"), join(runtime.linuxRuntime, "linkshell"));
+  if (!runtime.standalone || !runtime.bundle) throw desktopError("notStandalone", "当前不是独立 App 安装");
   const target = join(runtime.bundle, "Contents/MacOS/linkshell-cli");
   return installCliSymlink(link, target);
 }
@@ -1817,6 +1841,32 @@ function windowsLoginItem(): boolean | undefined {
   if (!WINDOWS) return undefined;
   const info = app.getLoginItemSettings({ path: process.execPath, args: ["--hidden"] });
   return info.launchItems?.some((item) => item.name === "LinkShell" && item.enabled) ?? info.openAtLogin;
+}
+
+/**
+ * Before anything runs the CLI: an AppImage's runtime is copied out of its mount (the Host
+ * outlives the window), and it puts itself in the app menu. On the first start of an installed
+ * app (not a development home), LinkShell starts at sign-in, as on Windows.
+ */
+async function prepareLinuxInstall(): Promise<void> {
+  const install = runtime.linux;
+  if (!install) return;
+  if (install.format === "appimage") {
+    try {
+      const copy = await syncAppImageRuntime(install.root, linuxDataDir(), (line) => console.log(line));
+      runtime.useLinuxRuntime(copy);
+      if (install.appImage) await recordAppImage(copy, install.appImage);
+    } catch (error) {
+      // Running from the mount still works while the window is open; only the background service would not.
+      console.error(`[linux] runtime copy failed, running from the AppImage: ${(error as Error).message}`);
+    }
+    await integrateAppImage(install, join(app.getAppPath(), "assets/icon.png")).catch((error: Error) => console.error(`[linux] desktop entry: ${error.message}`));
+  }
+  if (!launch.home && !process.env.LINKSHELL_HOME && settings.get("linuxAutoLaunchInitialized") !== true) {
+    await setLinuxLoginItem(install, true).catch((error: Error) => console.error(`[linux] autostart: ${error.message}`));
+    settings.set("linuxAutoLaunchInitialized", true);
+    void settings.save();
+  }
 }
 
 async function ready() {
@@ -1830,6 +1880,7 @@ async function ready() {
     settings.set("windowsAutoLaunchInitialized", true);
     void settings.save();
   }
+  if (LINUX && runtime.linux) await prepareLinuxInstall();
   nativeTheme.themeSource = settings.appearance();
   nativeModule = native(runtime.bundle, app.getAppPath());
   if (MAC && !runtime.bundle) {

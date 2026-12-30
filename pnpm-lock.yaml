@@ -317,6 +317,8 @@ importers:
 
   apps/linux/arm64: {}
 
+  apps/linux/desktop: {}
+
   apps/linux/x64: {}
 
   apps/mac:

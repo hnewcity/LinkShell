@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+  # The sandbox helper for kernels without unprivileged user namespaces.
+  chown root:root /opt/LinkShell/chrome-sandbox
+  chmod 4755 /opt/LinkShell/chrome-sandbox
+  # Where AppArmor restricts user namespaces, a profile gives this one binary back the right.
+  # An AppArmor older than 4.0 doesn't know the rule and doesn't restrict them either.
+  if command -v apparmor_parser >/dev/null 2>&1; then
+    if apparmor_parser --skip-kernel-load --quiet /opt/LinkShell/resources/apparmor-profile >/dev/null 2>&1; then
+      cp /opt/LinkShell/resources/apparmor-profile /etc/apparmor.d/linkshell
+      if [ -d /sys/kernel/security/apparmor ]; then
+        apparmor_parser --replace --write-cache --skip-read-cache /etc/apparmor.d/linkshell >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true
+  command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+exit 0

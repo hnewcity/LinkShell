@@ -90,7 +90,8 @@ fn main() {
                 "refused": REFUSED.swap(0, Ordering::SeqCst), "kbps": BYTES.swap(0, Ordering::SeqCst) * 8 / 1000, "width": size >> 16, "height": size & 0xffff,
                 "rttMs": f64::from(stats.rtt_us) / 1000.0, "isLan": stats.is_lan != 0, "relayed": stats.is_relayed != 0,
             }));
-            if stats.state == 2 && !sent_input && size != 0 {
+            // LINKSHELL_RECEIVER_NO_INPUT: for a sender capturing a desktop someone is using.
+            if stats.state == 2 && !sent_input && size != 0 && std::env::var_os("LINKSHELL_RECEIVER_NO_INPUT").is_none() {
                 sent_input = true;
                 unsafe {
                     ls_transport_send_pointer(transport, 0, 32768, 32768, 0, 0, 0, 0, 1);

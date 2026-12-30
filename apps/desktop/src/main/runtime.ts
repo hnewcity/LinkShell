@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { desktopError } from "./errors.js";
+import { detectLinuxInstall, type LinuxInstall } from "./linux-install.js";
 import { desktopOriginMode, type DesktopOriginMode } from "./policy.js";
 
 /** What the Swift launcher passed on: `linkshell app` names its exact Node and CLI (Finder's PATH need not hold them). */
@@ -43,7 +44,10 @@ export function launchOptions(argv: string[]): LaunchOptions {
  * Where everything is. In the Mac bundle, `Contents/Resources/app` holds this code; the workspace
  * and the bundled CLI sit beside it, and PATH is never used to pick a standalone runtime. On
  * Windows the install folder holds `LinkShell.exe` (this Electron), `resources/app`, `workspace`,
- * `runtime` (node.exe and the CLI) and the screen helper `LinkShell.Screen.exe`. From a checkout
+ * `runtime` (node.exe and the CLI) and the screen helper `LinkShell.Screen.exe`. On Linux the
+ * install folder (an AppImage's mount, /opt/LinkShell or an unpacked tarball) holds
+ * `linkshell-desktop`, `resources/app`, `workspace`, `runtime` and `linkshell-screen`; an AppImage's
+ * CLI runs from a copy outside the mount (`linuxRuntime`). From a checkout
  * (`pnpm --filter @linkshell/desktop start`): the sibling packages' builds.
  */
 export class Runtime {
@@ -51,6 +55,10 @@ export class Runtime {
   readonly bundle?: string;
   /** The Windows install folder. */
   readonly folder?: string;
+  /** The Linux install. */
+  readonly linux?: LinuxInstall;
+  /** Where a Linux install's CLI runs from: the install itself, or an AppImage's copy (`syncAppImageRuntime`). */
+  private linuxRuntimeRoot?: string;
   readonly standalone: boolean;
   readonly workspaceAssets: string;
   private readonly checkout?: string;
@@ -60,13 +68,23 @@ export class Runtime {
     const bundle = contents.endsWith("/Contents") ? dirname(contents) : undefined;
     this.bundle = bundle?.endsWith(".app") ? bundle : undefined;
     if (!this.bundle && process.platform === "win32" && existsSync(join(contents, "standalone.json")) && existsSync(join(contents, "LinkShell.Screen.exe"))) this.folder = contents;
-    this.standalone = this.folder ? true : !!this.bundle && existsSync(join(this.bundle, "Contents/Resources/standalone.json"));
+    if (!this.bundle && process.platform === "linux") this.linux = detectLinuxInstall(contents);
+    this.linuxRuntimeRoot = this.linux?.root;
+    this.standalone = this.folder || this.linux ? true : !!this.bundle && existsSync(join(this.bundle, "Contents/Resources/standalone.json"));
     if (this.bundle) this.workspaceAssets = join(this.bundle, "Contents/Resources/Workspace");
     else if (this.folder) this.workspaceAssets = join(this.folder, "workspace");
+    else if (this.linux) this.workspaceAssets = join(this.linux.root, "workspace");
     else {
       this.checkout = resolve(appPath, "../..");
       this.workspaceAssets = process.env.LINKSHELL_WORKSPACE_ASSETS ?? join(this.checkout, "apps/desktop-ui/dist");
     }
+  }
+
+  /** The folder the CLI and the Host run from on Linux (an AppImage's copy once synced). */
+  get linuxRuntime(): string | undefined { return this.linuxRuntimeRoot; }
+
+  useLinuxRuntime(root: string): void {
+    if (this.linux) this.linuxRuntimeRoot = root;
   }
 
   get home(): string { return this.launch.home ?? process.env.LINKSHELL_HOME ?? join(homedir(), ".linkshell"); }
@@ -95,6 +113,11 @@ export class Runtime {
   get helper(): string | undefined {
     if (this.bundle) return join(this.bundle, "Contents/MacOS/LinkShell");
     if (this.folder) return join(this.folder, "LinkShell.Screen.exe");
+    if (this.linuxRuntimeRoot) return join(this.linuxRuntimeRoot, "linkshell-screen");
+    if (process.platform === "linux") {
+      const built = join(this.checkout ?? "", "apps/linux/screen/target/release/linkshell-screen");
+      return this.checkout && existsSync(built) ? built : undefined;
+    }
     const built = join(this.checkout ?? "", "apps/mac/build/LinkShell.app/Contents/MacOS/LinkShell");
     return existsSync(built) ? built : undefined;
   }
@@ -133,10 +156,17 @@ export class Runtime {
       env.LINKSHELL_WINDOWS_MEDIA = join(this.folder, "LinkShell.Media.exe");
       return spawn(join(this.folder, "runtime/node.exe"), [join(this.folder, "runtime/cli/dist/cli/src/index.js"), ...args], { env, stdio, windowsHide: true });
     }
+    if (this.linuxRuntimeRoot) {
+      // The CLI recognizes this folder as the install (`standaloneBundle`); the Host finds `linkshell-screen` beside it.
+      env.LINKSHELL_APP_BUNDLE = this.linuxRuntimeRoot;
+      return spawn(join(this.linuxRuntimeRoot, "runtime/node"), [join(this.linuxRuntimeRoot, "runtime/cli/dist/cli/src/index.js"), ...args], { env, stdio });
+    }
     if (this.launch.cliNode && this.launch.cliScript) return spawn(this.launch.cliNode, [...this.launch.cliArgs, this.launch.cliScript, ...args], { env, stdio, windowsHide: true });
     if (this.checkout) return spawn(process.env.LINKSHELL_DEV_NODE ?? "node", [join(this.checkout, "packages/cli/dist/cli/src/index.js"), ...args], { env, stdio, windowsHide: true });
     if (process.platform === "win32") throw desktopError("cliMissing", "请使用 LinkShell 安装包，或从源码目录启动");
-    return spawn("/bin/zsh", ["-lc", 'exec linkshell "$@"', "linkshell-desktop", ...args], { env, stdio });
+    // The login shell's PATH (nvm, ~/.local/bin) finds an npm-installed CLI; Linux need not have zsh.
+    const shell = process.platform === "darwin" ? "/bin/zsh" : process.env.SHELL && existsSync(process.env.SHELL) ? process.env.SHELL : "/bin/sh";
+    return spawn(shell, ["-lc", 'exec linkshell "$@"', "linkshell-desktop", ...args], { env, stdio });
   }
 }
 
@@ -163,7 +193,7 @@ export function resolveScopedUserData(
  * Replaces dangling symlinks (for example after moving `LinkShell.app` to `/Applications`)
  * while refusing to overwrite live files or symlinks owned by npm / Homebrew.
  */
-export async function installCliSymlink(link: string, target: string): Promise<string> {
+export async function installCliSymlink(link: string, target: string, direct = "Contents/MacOS/linkshell-cli"): Promise<string> {
   const { mkdir, readlink, symlink, lstat, stat, unlink } = await import("node:fs/promises");
   await mkdir(dirname(link), { recursive: true });
   const existing = await readlink(link).catch(() => undefined);
@@ -177,10 +207,10 @@ export async function installCliSymlink(link: string, target: string): Promise<s
     if (dangling) {
       await unlink(link);
     } else {
-      throw desktopError("commandExists", "~/.local/bin/linkshell 已存在，未覆盖。可直接使用 App 内 Contents/MacOS/linkshell-cli。");
+      throw desktopError("commandExists", `~/.local/bin/linkshell 已存在，未覆盖。可直接使用 ${direct}。`, { direct });
     }
   } else if (await lstat(link).then(() => true, () => false)) {
-    throw desktopError("commandExists", "~/.local/bin/linkshell 已存在，未覆盖。可直接使用 App 内 Contents/MacOS/linkshell-cli。");
+    throw desktopError("commandExists", `~/.local/bin/linkshell 已存在，未覆盖。可直接使用 ${direct}。`, { direct });
   }
   await symlink(target, link);
   return link;

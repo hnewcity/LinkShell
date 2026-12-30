@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end Linux Xvfb + libx264 verification for LinkShell's native Linux media engine.
+"""End-to-end Linux Xvfb verification (libx264, or a GPU encoder with LINKSHELL_E2E_ENCODER) for LinkShell's native Linux media engine.
 
 Verifies against a real Xvfb display (:99) and runtime-loaded libX11/Xext/Xdamage/Xfixes/
 Xrandr/Xtst + libx264:
@@ -60,6 +60,10 @@ def main() -> int:
         return 2
 
     bin_path, rcv_path = sys.argv[1], sys.argv[2]
+    # LINKSHELL_E2E_ENCODER=nvenc|vaapi runs the same session on the GPU; forcing the backend
+    # means a broken driver fails here instead of passing on the x264 fallback.
+    encoder = os.environ.get("LINKSHELL_E2E_ENCODER", "x264")
+    os.environ["LINKSHELL_LINUX_ENCODER"] = encoder
 
     # 1. Verify --probe
     probe = json.loads(subprocess.check_output([bin_path, "--probe"], text=True))
@@ -67,9 +71,11 @@ def main() -> int:
     assert probe["recording"] is True
     assert probe["video"] is True
     assert probe["nativeTransport"] is True
-    assert probe["encoder"] == "x264"
+    assert probe["encoder"] == encoder
+    assert probe["hwH264"] is (encoder != "x264")
     assert probe["inputBackend"] == "x11-xtest"
-    assert probe["chroma444"] is True
+    if encoder == "x264":
+        assert probe["chroma444"] is True
     assert probe["keys"] is True
 
     # 2. Verify --displays
@@ -89,7 +95,7 @@ def main() -> int:
     )
     try:
         status, _ = recv_until(eng, lambda m: m.get("t") == "status")
-        assert status["recording"] is True and status["encoder"] == "x264"
+        assert status["recording"] is True and status["encoder"] == encoder
 
         send(eng, {"t": "displays"})
         disps, _ = recv_until(eng, lambda m: m.get("t") == "displays")
@@ -229,7 +235,7 @@ def main() -> int:
 
         send(eng, {"t": "quit"})
         eng.wait(timeout=5)
-        print("ALL LINUX XVFB + LIBX264 E2E CHECKS PASSED!")
+        print(f"ALL LINUX XVFB + {encoder.upper()} E2E CHECKS PASSED!")
         return 0
     finally:
         if eng.poll() is None:

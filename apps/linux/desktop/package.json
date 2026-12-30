@@ -1,0 +1,13 @@
+{
+  "name": "@linkshell/linux-desktop",
+  "version": "0.10.179",
+  "private": true,
+  "type": "module",
+  "description": "LinkShell's Linux desktop: apps/desktop's Electron window with the bundled CLI, Host and linkshell-screen, as an AppImage, a .deb and a tarball.",
+  "scripts": {
+    "build:standalone": "node scripts/package.mjs",
+    "test": "node --test test/*.test.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "test:update-e2e": "node scripts/update-e2e.mjs"
+  }
+}

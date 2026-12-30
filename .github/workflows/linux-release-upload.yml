@@ -1,0 +1,50 @@
+name: Publish Linux desktop release assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Completed linux.yml workflow run ID"
+        required: true
+        type: string
+      release_tag:
+        description: "Existing desktop GitHub Release tag (e.g. desktop-v0.10.180)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Validate inputs and release
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "Invalid run_id" >&2; exit 1; }
+          [[ "$RELEASE_TAG" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid release_tag" >&2; exit 1; }
+          echo "VERSION=${RELEASE_TAG#desktop-v}" >> "$GITHUB_ENV"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,url
+          conclusion="$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json conclusion --jq '.conclusion')"
+          [[ "$conclusion" == success ]] || { echo "Run $RUN_ID concluded '$conclusion'" >&2; exit 1; }
+
+      - name: Download, verify and upload
+        run: |
+          set -euo pipefail
+          files=()
+          for arch in x64 arm64; do
+            deb_arch=$([[ $arch == x64 ]] && echo amd64 || echo arm64)
+            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "LinkShell-Linux-$arch" -D "work/$arch"
+            for name in "LinkShell-$VERSION-linux-$arch.AppImage" "LinkShell-$VERSION-linux-$arch.tar.gz" "linkshell_${VERSION}_$deb_arch.deb"; do
+              (cd "work/$arch" && sha256sum -c "$name.sha256")
+              files+=("work/$arch/$name" "work/$arch/$name.sha256")
+            done
+          done
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"

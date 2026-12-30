@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { loadAuth } from "../auth.js";
 import { cachedMembership } from "../pro-membership.js";
 import { isHostStarting, linkshellDir, readHostOwner, readPid } from "../utils/daemon.js";
-import { standaloneBundle } from "../utils/standalone.js";
+import { linuxDesktopExecutable, standaloneBundle } from "../utils/standalone.js";
 import { gatewayChoice, runDesktopSidecarAction } from "./desktop-actions.js";
 import { resolveHostMode, silenceSqliteWarning, withRunningHost } from "./host.js";
 import { accessPasswordEnabled } from "./password.js";
@@ -192,6 +192,15 @@ export async function openDesktop(): Promise<void> {
     const app = standaloneBundle();
     if (!app) throw new Error("请安装 LinkShell Windows 桌面版，然后从开始菜单打开 LinkShell");
     const child = spawn(join(app, "LinkShell.exe"), [], { detached: true, stdio: "ignore", windowsHide: true });
+    child.unref();
+    return;
+  }
+  if (process.platform === "linux") {
+    const executable = linuxDesktopExecutable();
+    if (!executable) throw new Error("请安装 LinkShell Linux 桌面版（AppImage、.deb 或压缩包），然后从应用菜单打开 LinkShell");
+    const env: NodeJS.ProcessEnv = { ...process.env, LINKSHELL_HOME: linkshellDir() };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const child = spawn(executable, [], { detached: true, stdio: "ignore", env });
     child.unref();
     return;
   }

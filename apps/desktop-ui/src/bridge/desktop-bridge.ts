@@ -33,6 +33,7 @@ export type {
   FusionIconEntry,
   FusionStartReply,
   LanHostEntry,
+  LinuxScreenStatus,
   MacVirtualMicStatus,
   NativeContextMenuItem,
   WindowsElevatedServiceStatus,

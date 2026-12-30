@@ -411,6 +411,16 @@ curl -s https://gateway.itool.tech/healthz          # 如果部署了官方网�
 
 缺少公证凭据时只能交付明确标注的本地测试包，不能宣称已完成正式外部分发。App 内账号通过系统浏览器登录 iTool；账号已登录与网关已连接分别显示，官方网关仍要求 Pro。Codex / Claude 等代理本身需要用户安装和登录，App 不打包这些代理的账号凭据。
 
+## Linux 桌面端（AppImage、.deb、tar.gz）
+
+x64 和 arm64 各三个制品，都未签名，靠 `.sha256` 校验。AppImage 会从 `desktop-v*` Release 自动更新；`.deb` 和 `tar.gz` 只提示下载。
+
+1. `apps/linux/desktop/package.json` 与 CLI 版本保持一致。
+2. 对已推送的发布 tag 运行 `gh workflow run linux.yml --ref cli-vX.Y.Z`。`desktop packages` 两个 job 会在 ubuntu-22.04 上打包（`--check-glibc` 限定 glibc ≤ 2.35），并运行 AppImage 冒烟、AppImage 自更新 E2E 和 `.deb` 安装冒烟。
+3. CI 没有 GPU。硬件编码和真实桌面要在实机上验收（见 [docs/linux-desktop.md](linux-desktop.md#验收)），发布说明写明验证过哪些显卡和桌面。
+4. `gh workflow run linux-release-upload.yml -f run_id=<上一步的运行> -f release_tag=desktop-vX.Y.Z` 校验并上传 12 个文件。自更新只认 `LinkShell-X.Y.Z-linux-<arch>.AppImage` 和同名 `.sha256`，不要改名。
+5. 首次发布后在 `docs/site/index.src.html` 的下载区加 Linux 链接并重新生成页面；资源上传前不要加。
+
 ## Windows 桌面端（未签名安装器与便携包）
 
 Windows 当前按未签名方式发布，无需等待 Authenticode 证书。发布说明必须明确未签名及可能出现的“未知发布者”或 SmartScreen 提示；macOS 的 Developer ID 签名、公证和 Sparkle 签名要求保持不变。

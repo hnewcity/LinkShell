@@ -2,10 +2,10 @@
 // Prints where Electron is for a platform and architecture, the same Electron version as this
 // package's: the installed one when it is that build, else the release zip, checked against the
 // SHA-256 sums the electron package ships, unpacked once into build/electron-<version>-<arch>
-// (darwin: the path of Electron.app) or build/electron-<version>-win32-<arch> (win32: the
-// folder holding electron.exe).
+// (darwin: the path of Electron.app) or build/electron-<version>-<platform>-<arch> (win32: the
+// folder holding electron.exe; linux: the folder holding electron).
 //
-//   node scripts/electron-dist.mjs <arm64|x64> [darwin|win32]
+//   node scripts/electron-dist.mjs <arm64|x64> [darwin|win32|linux]
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -15,8 +15,9 @@ import { fileURLToPath } from "node:url";
 const here = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const arch = process.argv[2];
 const platform = process.argv[3] ?? "darwin";
-if (arch !== "arm64" && arch !== "x64") throw new Error("usage: electron-dist.mjs <arm64|x64> [darwin|win32]");
-if (platform !== "darwin" && platform !== "win32") throw new Error("usage: electron-dist.mjs <arm64|x64> [darwin|win32]");
+const usage = "usage: electron-dist.mjs <arm64|x64> [darwin|win32|linux]";
+if (arch !== "arm64" && arch !== "x64") throw new Error(usage);
+if (platform !== "darwin" && platform !== "win32" && platform !== "linux") throw new Error(usage);
 const require = createRequire(import.meta.url);
 const electronPackage = require.resolve("electron/package.json");
 const { version } = require(electronPackage);
@@ -33,7 +34,9 @@ async function unpacked(target) {
   mkdirSync(staged, { recursive: true });
   // ditto keeps the framework symlinks and modes that a plain unzip may not; Windows' tar reads zips.
   if (process.platform === "darwin") execFileSync("/usr/bin/ditto", ["-x", "-k", zip, staged]);
-  else execFileSync("tar.exe", ["-xf", zip, "-C", staged], { windowsHide: true });
+  else if (process.platform === "win32") execFileSync("tar.exe", ["-xf", zip, "-C", staged], { windowsHide: true });
+  // Linux: unzip keeps the executable bits (chrome-sandbox, chrome_crashpad_handler) that the release sets.
+  else execFileSync("unzip", ["-q", zip, "-d", staged]);
   rmSync(target, { recursive: true, force: true });
   renameSync(staged, target);
 }
@@ -51,6 +54,14 @@ if (platform === "darwin") {
     if (!archsOf(app).includes(lipoArch)) throw new Error(`${app} is not ${arch}`);
     process.stdout.write(app);
   }
+} else if (platform === "linux") {
+  // The installed package is this machine's build: Linux on that architecture only.
+  const installed = process.platform === "linux" && process.arch === arch && existsSync(join(installedDist, "electron"))
+    && readFileSync(join(installedDist, "version"), "utf8").trim() === version;
+  const target = installed ? installedDist : join(here, "build", `electron-${version}-linux-${arch}`);
+  if (!installed) await unpacked(target);
+  if (!existsSync(join(target, "electron"))) throw new Error(`${target} has no electron`);
+  process.stdout.write(target);
 } else {
   // The installed package is this machine's build: Windows on that architecture only.
   const installed = process.platform === "win32" && process.arch === arch && existsSync(join(installedDist, "electron.exe"))

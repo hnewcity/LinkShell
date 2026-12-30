@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { LOCALE_LABELS, type LocalePreference } from "@linkshell/client-core";
 import {
   DESKTOP_APPEARANCE_EVENT,
   getShellAppearance,
   revealOnDesktop,
   setAppearanceBridge,
+  type LinuxScreenStatus,
 } from "../../bridge/desktop-bridge";
 import {
   DEFAULT_CODE_FONT_SIZE,
@@ -104,6 +105,7 @@ export function SystemSettingsPage({
   const soundCueEnabled = useSoundCueEnabled();
   const hostRunning = isHealthy(state);
   const isMac = activePlatform === "macos";
+  const isLinux = activePlatform === "linux";
   const fontDisplayLabel =
     codeFont.preset === "system"
       ? ts("settings.codeFontSystem")
@@ -636,7 +638,9 @@ export function SystemSettingsPage({
           </h3>
         </div>
         <div className="ls-system-card">
-          {isWin ? (
+          {isLinux ? (
+            <LinuxScreenRows status={permissions.linux} known={permissions.known} />
+          ) : isWin ? (
             <>
               <div className="ls-system-row">
                 <div className="ls-system-row__copy">
@@ -866,7 +870,7 @@ export function SystemSettingsPage({
             </>
           )}
         </div>
-        {!isWin && state.virtualMicMessage ? (
+        {isMac && state.virtualMicMessage ? (
           <p className="ls-system-note" role="status">
             {tm(state.virtualMicMessage)}
           </p>
@@ -881,6 +885,7 @@ export function SystemSettingsPage({
             {tm(state.virtualDisplayMessage)}
           </p>
         ) : null}
+        {isLinux ? <p className="ls-system-note">{ts("settings.linuxNote")}</p> : null}
         {isWin ? (
           <>
             <p className="ls-system-note">{ts("settings.winSharingNote")}</p>
@@ -1051,3 +1056,42 @@ function PermissionStatusControl({
     </>
   );
 }
+
+/** Linux grants nothing ahead: what the settings page can show is what screen sharing will use. */
+function LinuxScreenRows({ status, known }: { status?: LinuxScreenStatus; known: boolean }) {
+  const { ts } = useSystemI18n();
+  const checking = !known || !status;
+  const row = (title: string, detail: string, control?: ReactNode) => (
+    <div className="ls-system-row">
+      <div className="ls-system-row__copy">
+        <span className="ls-system-row__title">{title}</span>
+        <span className="ls-system-row__detail">{detail}</span>
+      </div>
+      {control ? <div className="ls-system-row__controls">{control}</div> : null}
+    </div>
+  );
+  if (checking) return row(ts("settings.linuxEngine"), ts("settings.linuxChecking"));
+  if (status.helperMissing) {
+    return row(ts("settings.linuxEngine"), ts("settings.linuxHelperMissing"), <Badge tone="waiting" dot="waiting">{ts("settings.linuxCompat")}</Badge>);
+  }
+  const session = status.session === "wayland" ? "Wayland" : status.session === "x11" ? "X11" : ts("settings.linuxNoSession");
+  const encoder = status.encoder ? (LINUX_ENCODERS[status.encoder] ?? status.encoder) : undefined;
+  return (
+    <>
+      {row(ts("settings.linuxSession"), [session, status.desktop].filter(Boolean).join(" · "))}
+      {row(ts("settings.linuxCapture"), status.captureBackend ?? ts("settings.linuxUnavailable"))}
+      {row(
+        ts("settings.linuxEncoder"),
+        encoder ? [encoder, status.adapter, status.hevc ? "HEVC" : undefined].filter(Boolean).join(" · ") : ts("settings.linuxUnavailable"),
+        encoder ? (
+          status.hardware
+            ? <Badge tone="ok" dot="ok">{ts("settings.linuxHardware")}</Badge>
+            : <Badge tone="neutral">{ts("settings.linuxSoftware")}</Badge>
+        ) : undefined,
+      )}
+      {row(ts("settings.linuxInput"), status.inputBackend ?? ts("settings.linuxUnavailable"))}
+    </>
+  );
+}
+
+const LINUX_ENCODERS: Record<string, string> = { nvenc: "NVIDIA NVENC", vaapi: "VA-API", x264: "x264" };

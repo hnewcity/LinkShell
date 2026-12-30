@@ -177,8 +177,9 @@
     padding-inline-start: var(--titlebar-left-inset);
   }
 
-  /* Windows titleBarOverlay Safe Zone (~138px caption buttons + 12px breathing room) */
-  .desktop-root[data-platform="windows"]:not([data-fullscreen="true"]) {
+  /* titleBarOverlay Safe Zone (~138px caption buttons + 12px breathing room). Electron on Linux
+     draws the same overlay (GTK-sized buttons); env(titlebar-area-*) gives their real width. */
+  .desktop-root:is([data-platform="windows"], [data-shell="electron"][data-platform="linux"]):not([data-fullscreen="true"]) {
     --ls-win-caption-w: 138px;
     --caption-inset: max(
       calc(12px + var(--ls-win-caption-w, 138px)),
@@ -193,7 +194,7 @@
      - Inspector CLOSED: .desktop-main-header & standalone .ls-remote-subbar[data-standalone-chrome="true"] touch top-right -> reserve caption safe zone
      - Inspector OPEN: .ls-inspector-header / .desktop-inspector-header touch top-right -> reserve caption safe zone,
        while .desktop-main-header (now in the middle column) keeps normal 12px right padding! */
-  .desktop-root[data-platform="windows"]:not([data-fullscreen="true"]):not([data-inspector-open="true"])
+  .desktop-root:is([data-platform="windows"], [data-shell="electron"][data-platform="linux"]):not([data-fullscreen="true"]):not([data-inspector-open="true"])
     :is(.desktop-main-header, .ls-remote-subbar[data-standalone-chrome="true"]) {
     padding-inline-end: max(
       calc(12px + var(--ls-win-caption-w, 138px)),
@@ -201,7 +202,7 @@
     );
   }
 
-  .desktop-root[data-platform="windows"]:not([data-fullscreen="true"])[data-inspector-open="true"]
+  .desktop-root:is([data-platform="windows"], [data-shell="electron"][data-platform="linux"]):not([data-fullscreen="true"])[data-inspector-open="true"]
     :is(.desktop-inspector-header, .ls-inspector-header) {
     padding-inline-end: max(
       calc(12px + var(--ls-win-caption-w, 138px)),
@@ -232,8 +233,8 @@
     inset-inline-start: 80px;
   }
 
-  .desktop-root[data-platform="windows"]:not([data-fullscreen="true"]) .modal-window-drag-strip,
-  :root[data-platform="windows"]:not([data-fullscreen="true"]) .modal-window-drag-strip {
+  .desktop-root:is([data-platform="windows"], [data-shell="electron"][data-platform="linux"]):not([data-fullscreen="true"]) .modal-window-drag-strip,
+  :root:is([data-platform="windows"], [data-platform="linux"]):not([data-fullscreen="true"]) .modal-window-drag-strip {
     inset-inline-end: 148px;
   }
 

@@ -23,7 +23,7 @@ export interface DownloadedInstaller {
   version: string;
 }
 
-type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
+export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 function versionParts(value: string): { numbers: number[]; prerelease: string[] } | undefined {
   const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(value);
@@ -54,8 +54,11 @@ export function compareVersions(a: string, b: string): number {
 
 type WindowsArch = "x64" | "arm64";
 
-/** Only the matching installer and checksum on this project's official release may be executed. */
-export function windowsRelease(releases: unknown, beta: boolean, arch: WindowsArch = "x64"): WindowsRelease | undefined {
+/**
+ * The newest `desktop-v*` release carrying `assetName(version)` and its `.sha256`, both at this
+ * project's own download URL: only those may be installed.
+ */
+export function releaseAsset(releases: unknown, beta: boolean, assetName: (version: string) => string): WindowsRelease | undefined {
   if (!Array.isArray(releases)) throw desktopError("invalidReleaseInfo", "GitHub 版本信息无效");
   const candidates: WindowsRelease[] = [];
   for (const raw of releases) {
@@ -67,7 +70,7 @@ export function windowsRelease(releases: unknown, beta: boolean, arch: WindowsAr
     const version = tag.slice("desktop-v".length);
     const parsed = versionParts(version);
     if (!parsed || (!beta && parsed.prerelease.length) || !Array.isArray(release.assets)) continue;
-    const name = `LinkShell-Setup-${version}-windows-${arch}.exe`;
+    const name = assetName(version);
     const asset = release.assets.find((entry: { name?: unknown }) => entry?.name === name);
     const checksum = release.assets.find((entry: { name?: unknown }) => entry?.name === name + ".sha256");
     const url = `${DOWNLOADS}${tag}/${name}`;
@@ -78,10 +81,20 @@ export function windowsRelease(releases: unknown, beta: boolean, arch: WindowsAr
   return candidates.sort((a, b) => compareVersions(b.version, a.version))[0];
 }
 
-export async function checkWindowsRelease(fetch: Fetch, beta: boolean, arch: WindowsArch = "x64"): Promise<WindowsRelease | undefined> {
+/** Only the matching installer and checksum on this project's official release may be executed. */
+export function windowsRelease(releases: unknown, beta: boolean, arch: WindowsArch = "x64"): WindowsRelease | undefined {
+  return releaseAsset(releases, beta, (version) => `LinkShell-Setup-${version}-windows-${arch}.exe`);
+}
+
+/** All of this project's releases, newest first by publication (callers sort by version). */
+export async function fetchReleases(fetch: Fetch): Promise<unknown> {
   const response = await fetch(RELEASES, { headers: { accept: "application/vnd.github+json" }, cache: "no-store", signal: AbortSignal.timeout(20_000) });
   if (!response.ok) throw new Error(`GitHub ${response.status}`);
-  return windowsRelease(await response.json(), beta, arch);
+  return response.json();
+}
+
+export async function checkWindowsRelease(fetch: Fetch, beta: boolean, arch: WindowsArch = "x64"): Promise<WindowsRelease | undefined> {
+  return windowsRelease(await fetchReleases(fetch), beta, arch);
 }
 
 export async function verifyInstaller(download: DownloadedInstaller): Promise<void> {

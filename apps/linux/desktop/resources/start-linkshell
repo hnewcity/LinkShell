@@ -1,0 +1,19 @@
+#!/bin/sh
+# Starts the window from the AppImage (as its AppRun) and the tarball. Chromium's sandbox needs
+# unprivileged user namespaces, and neither can carry the setuid helper or the AppArmor profile
+# the .deb installs. Where this system blocks them (Ubuntu 24.04+ by default), the window starts without that sandbox rather
+# than not at all; the .deb keeps it on.
+here="$(dirname "$(readlink -f "$0")")"
+userns_ok() {
+  if command -v unshare >/dev/null 2>&1; then
+    unshare --user --map-root-user true >/dev/null 2>&1
+    return
+  fi
+  [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" != 1 ] &&
+    [ "$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo 1)" != 0 ]
+}
+if [ "${LINKSHELL_NO_SANDBOX:-}" = 1 ] || ! userns_ok; then
+  echo "[linkshell] unprivileged user namespaces are blocked: starting without Chromium's sandbox (the .deb keeps it)" >&2
+  exec "$here/linkshell-desktop" --no-sandbox "$@"
+fi
+exec "$here/linkshell-desktop" "$@"
