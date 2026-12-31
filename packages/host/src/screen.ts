@@ -17,6 +17,7 @@ import { captureWindows, configureWindowsCapture, WINDOWS_SHARING_DISABLED_MESSA
 import { closeWindowsMediaEngine, windowsMediaEngine } from "./windows-media.js";
 import { WindowsVideoSession, windowsMedia, type ScreenVideoSession, type WindowsVideoDeps } from "./windows-video.js";
 import { prepareLinuxVideo } from "./linux-video.js";
+import { adoptDesktopSession } from "./linux-session.js";
 import { LinuxNativeEngine, linuxNativePackageName, linuxScreenHelper, type NativeVideoEngine } from "./linux-native.js";
 import { fallbackProfile, fallbackSize, SCREEN_RETAIN_MS, screenConfiguration, screenIdleMs, type ScreenConfiguration } from "./screen-session.js";
 
@@ -898,6 +899,11 @@ export class ScreenShare {
   private loggedMissingLinuxNative = false;
 
   private linuxNativeEngine(): LinuxNativeEngine | undefined {
+    // An engine started while there was no display stays blind: replace it once there is one.
+    if (!process.env.VITEST && adoptDesktopSession()) {
+      this.linuxNative?.close();
+      this.linuxNative = undefined;
+    }
     const helper = linuxScreenHelper();
     if (!helper) {
       if (process.platform === "linux" && !this.loggedMissingLinuxNative && process.env.LINKSHELL_NATIVE_TRANSPORT !== "off" && !process.env.VITEST) {

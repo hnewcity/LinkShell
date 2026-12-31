@@ -21,7 +21,8 @@ AppImage 启动时把 `runtime/` 复制到 `~/.local/share/LinkShell/runtime`，
 - **NVIDIA**：用户态驱动和内核模块版本必须一致。驱动自动升级后没重启时两者不一致，NVENC 和 OpenGL 都会失败并退回软件，重启即可。
 - **AMD / Intel**：安装 `mesa-va-drivers` 或 `intel-media-va-driver`。
 - **没有 GPU 编码器**：需要系统的 `libx264`（`.deb` 默认装上；AppImage 和 `tar.gz` 要自己装）。
-- **Wayland**：第一次查看画面时系统询问是否允许共享和控制。
+- **Wayland**：第一次查看画面时系统询问是否允许共享和控制。20 秒没人点（电脑前没人）时，GNOME 上改用 Mutter 采集，键鼠走 `/dev/uinput`（需要当前用户可写），10 分钟内不再弹框。点了“拒绝”则不会用任何其他方式采集。其他桌面没有这个回退，需要先在电脑前允许一次。
+- **无人登录时启动的服务**：开了 linger 时 Host 可能早于桌面启动。查看画面时它从 `systemctl --user show-environment` 取得显示环境，不需要额外的启动脚本。
 
 诊断：`linkshell screen --check`，或 `linkshell-screen --probe`。
 

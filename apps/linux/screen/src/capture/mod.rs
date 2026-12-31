@@ -236,7 +236,7 @@ pub fn open_capture(
             let skip_portal = std::env::var("LINKSHELL_WAYLAND_PORTAL")
                 .is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"));
             if !skip_portal {
-                match portal::open_portal_screencast(display.output.as_deref(), log) {
+                match portal::open_portal_screencast_once(display.output.as_deref(), log) {
                     Ok(session) => {
                         let node_id = session.node_id;
                         let pw_fd = session.pw_fd;
@@ -259,7 +259,10 @@ pub fn open_capture(
                         )?;
                         return Ok(Box::new(cap));
                     }
-                    Err(err) => {
+                    Err((portal::PortalFailure::Denied, err)) => {
+                        return Err(format!("screen sharing was refused on this computer: {err}"));
+                    }
+                    Err((portal::PortalFailure::Unavailable, err)) => {
                         log(&format!("XDG Portal ScreenCast unavailable ({err}); trying GNOME Mutter D-Bus"));
                     }
                 }

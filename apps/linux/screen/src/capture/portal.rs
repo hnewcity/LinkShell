@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use futures_lite::StreamExt;
 use zbus::blocking::{Connection, MessageIterator, Proxy};
-use zbus::MatchRule;
+use zbus::{MatchRule, MessageStream};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use crate::capture::NativePortalInput;
@@ -126,7 +127,8 @@ fn portal_call(
         .path(req_path.as_str())
         .map_err(|e| e.to_string())?
         .build();
-    let iter = MessageIterator::for_match_rule(rule, conn, Some(8)).map_err(|e| e.to_string())?;
+    let mut stream = zbus::block_on(MessageStream::for_match_rule(rule, conn.inner(), Some(8)))
+        .map_err(|e| e.to_string())?;
 
     let proxy = Proxy::new(conn, PORTAL_DEST, PORTAL_PATH, interface).map_err(|e| e.to_string())?;
     match (session_path, parent_window) {
@@ -148,20 +150,117 @@ fn portal_call(
         }
     }
 
-    let deadline = Instant::now() + timeout;
-    for msg in iter {
-        if Instant::now() > deadline {
-            return Err(format!("Portal {interface}.{method} timed out"));
+    // The dialog a `Start` opens may never be answered, and then no message ever arrives: the
+    // timer has to run beside the wait, not between messages.
+    let reply = zbus::block_on(futures_lite::future::or(
+        async { Ok(stream.next().await) },
+        async {
+            async_io::Timer::after(timeout).await;
+            Err(())
+        },
+    ));
+    let Ok(reply) = reply else {
+        // Take the unanswered dialog off the screen.
+        if let Ok(request) = Proxy::new(conn, PORTAL_DEST, req_path.as_str(), PORTAL_REQUEST) {
+            let _: Result<(), _> = request.call("Close", &());
         }
-        let msg = msg.map_err(|e| e.to_string())?;
-        let (code, results): (u32, HashMap<String, OwnedValue>) =
-            msg.body().deserialize().map_err(|e| e.to_string())?;
-        if code != 0 {
-            return Err(format!("Portal {interface}.{method} rejected (code={code})"));
-        }
-        return Ok(results);
+        return Err(format!("Portal {interface}.{method}{UNANSWERED}"));
+    };
+    let msg = reply
+        .ok_or_else(|| format!("Portal {interface}.{method} stream closed unexpectedly"))?
+        .map_err(|e| e.to_string())?;
+    let (code, results): (u32, HashMap<String, OwnedValue>) =
+        msg.body().deserialize().map_err(|e| e.to_string())?;
+    match code {
+        0 => Ok(results),
+        // 1 is the user saying no. That is an answer: nothing may capture another way.
+        1 => Err(format!("Portal {interface}.{method}{DENIED}")),
+        _ => Err(format!("Portal {interface}.{method} rejected (code={code})")),
     }
-    Err(format!("Portal {interface}.{method} stream closed unexpectedly"))
+}
+
+const UNANSWERED: &str = " timed out";
+const DENIED: &str = " was denied by the user";
+/// Nobody was there to click: don't raise the dialog again for a while, go straight to the fallback.
+const UNANSWERED_QUIET: Duration = Duration::from_secs(600);
+/// The capture loop reopens on every new viewer; a "no" must not be asked again at once.
+const DENIED_QUIET: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalFailure {
+    /// The user refused: capture must not happen by another route.
+    Denied,
+    /// No answer, or no usable portal: another backend may capture.
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LastRefusal {
+    at: Instant,
+    failure: PortalFailure,
+}
+
+static LAST_REFUSAL: Mutex<Option<LastRefusal>> = Mutex::new(None);
+
+pub fn classify(error: &str) -> PortalFailure {
+    if error.ends_with(DENIED) {
+        PortalFailure::Denied
+    } else {
+        PortalFailure::Unavailable
+    }
+}
+
+/// What to do without asking, when the dialog was just refused or left unanswered.
+fn remembered(last: Option<(PortalFailure, Duration)>) -> Option<PortalFailure> {
+    let (failure, age) = last?;
+    let quiet = match failure {
+        PortalFailure::Denied => DENIED_QUIET,
+        PortalFailure::Unavailable => UNANSWERED_QUIET,
+    };
+    (age < quiet).then_some(failure)
+}
+
+/// `open_portal_screencast`, remembering a refusal or an unanswered dialog.
+pub fn open_portal_screencast_once(
+    preferred_output: Option<&str>,
+    log: &impl Fn(&str),
+) -> Result<PortalScreenCastSession, (PortalFailure, String)> {
+    let last = LAST_REFUSAL.lock().ok().and_then(|l| *l);
+    if let Some(failure) = remembered(last.map(|l| (l.failure, l.at.elapsed()))) {
+        return Err((failure, "the screen-sharing dialog was not allowed a moment ago".to_owned()));
+    }
+    let result = open_portal_screencast(preferred_output, log);
+    let failure = result.as_ref().err().map(|e| classify(e));
+    if let Ok(mut slot) = LAST_REFUSAL.lock() {
+        *slot = result.as_ref().err().and_then(|e| {
+            let failure = failure?;
+            (failure == PortalFailure::Denied || e.ends_with(UNANSWERED))
+                .then(|| LastRefusal { at: Instant::now(), failure })
+        });
+    }
+    result.map_err(|e| (failure.unwrap_or(PortalFailure::Unavailable), e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_explicit_no_forbids_the_fallback() {
+        assert_eq!(classify("Portal x.Start was denied by the user"), PortalFailure::Denied);
+        assert_eq!(classify("Portal x.Start timed out"), PortalFailure::Unavailable);
+        assert_eq!(classify("Portal x.Start rejected (code=2)"), PortalFailure::Unavailable);
+    }
+
+    #[test]
+    fn a_refusal_is_remembered_for_a_while_only() {
+        let s = Duration::from_secs;
+        assert_eq!(remembered(Some((PortalFailure::Denied, s(5)))), Some(PortalFailure::Denied));
+        assert_eq!(remembered(Some((PortalFailure::Denied, s(61)))), None);
+        assert_eq!(remembered(Some((PortalFailure::Unavailable, s(599)))), Some(PortalFailure::Unavailable));
+        assert_eq!(remembered(Some((PortalFailure::Unavailable, s(601)))), None);
+        assert_eq!(remembered(None), None);
+    }
 }
 
 struct PortalKeepalive {
