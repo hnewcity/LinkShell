@@ -132,7 +132,9 @@ export function detectUpgradeChannel(options?: {
   const bundle = options && "standaloneApp" in options ? options.standaloneApp : standaloneBundle(entry);
   if (bundle) {
     return {
-      channel: plat === "darwin" ? "standalone-mac" : "standalone-win",
+      // Linux has no channel of its own in the protocol: a new enum value would make older apps reject
+      // the whole status. `channelSupportInfo` words it from `linuxDesktop`.
+      channel: plat === "darwin" ? "standalone-mac" : plat === "linux" ? "unknown" : "standalone-win",
       standaloneApp: bundle,
     };
   }
@@ -373,11 +375,22 @@ function defaultSpawnUpgrade(options: {
   }
 }
 
-export function channelSupportInfo(channel: MachineUpgradeChannel): {
+function isLinuxDesktop(standaloneApp: string | undefined, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === "linux" && Boolean(standaloneApp);
+}
+
+export function channelSupportInfo(channel: MachineUpgradeChannel, linuxDesktop = false): {
   supported: boolean;
   mode: "automatic" | "interactive" | "unsupported";
   reason?: string;
 } {
+  if (linuxDesktop) {
+    return {
+      supported: false,
+      mode: "unsupported",
+      reason: "Linux 桌面版请在目标电脑的 LinkShell「检查更新」中完成更新（.deb 或压缩包安装请下载新版本）。",
+    };
+  }
   if (channel === "npm" || channel === "pnpm" || channel === "yarn" || channel === "volta" || channel === "bun" || channel === "brew") {
     return { supported: true, mode: "automatic" };
   }
@@ -537,12 +550,12 @@ export async function getRemoteUpgradeStatus(
   },
   deps: RemoteUpgradeDeps = {},
 ): Promise<MachineUpgradeStatus> {
-  const { channel } = detectUpgradeChannel({
+  const { channel, standaloneApp } = detectUpgradeChannel({
     entryPath: deps.entryPath,
     platform: deps.platform,
     ...(deps && "standaloneApp" in deps ? { standaloneApp: deps.standaloneApp } : {}),
   });
-  const support = channelSupportInfo(channel);
+  const support = channelSupportInfo(channel, isLinuxDesktop(standaloneApp, deps?.platform));
   const record = reconcileRemoteUpgradeRecord(params.home, params.currentVersion, deps);
   const latest = await resolveLatestVersion(channel, deps, {
     cacheOnly: true,
@@ -561,12 +574,12 @@ export async function checkRemoteUpgrade(
   },
   deps: RemoteUpgradeDeps = {},
 ): Promise<MachineUpgradeStatus> {
-  const { channel } = detectUpgradeChannel({
+  const { channel, standaloneApp } = detectUpgradeChannel({
     entryPath: deps.entryPath,
     platform: deps.platform,
     ...(deps && "standaloneApp" in deps ? { standaloneApp: deps.standaloneApp } : {}),
   });
-  const support = channelSupportInfo(channel);
+  const support = channelSupportInfo(channel, isLinuxDesktop(standaloneApp, deps?.platform));
   const record = reconcileRemoteUpgradeRecord(params.home, params.currentVersion, deps);
   // While an upgrade is actively running, avoid stalling progress checks on a slow npm registry lookup.
   const latest =

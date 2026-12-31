@@ -6,6 +6,7 @@ import type { GatewayStatus } from "@linkshell/wire";
 import {
   checkRemoteUpgrade,
   compareVersions,
+  channelSupportInfo,
   detectUpgradeChannel,
   getRemoteUpgradeStatus,
   readRemoteUpgradeRecord,
@@ -228,5 +229,15 @@ describe("remote machine upgrade (auth-safe)", () => {
     expect(afterCrash.phase).toBe("failed");
     expect(afterCrash.message).toContain("EACCES");
     expect(readRemoteUpgradeRecord(home)?.state).toBe("failed");
+  });
+});
+
+describe("Linux desktop install", () => {
+  it("keeps a channel older apps know and says to update on the computer", () => {
+    const found = detectUpgradeChannel({ platform: "linux", standaloneApp: "/opt/LinkShell" });
+    expect(found).toEqual({ channel: "unknown", standaloneApp: "/opt/LinkShell" });
+    const support = channelSupportInfo(found.channel, true);
+    expect(support.supported).toBe(false);
+    expect(support.reason).toContain("Linux 桌面版");
   });
 });

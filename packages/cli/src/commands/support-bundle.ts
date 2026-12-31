@@ -35,7 +35,7 @@ import { getServiceStatus, type ServiceStatusResult } from "./service.js";
 const DEFAULT_LOG_TAIL_LINES = 2000;
 const TAR_BLOCK_SIZE = 512;
 
-export type InstallChannel = "standalone-mac" | "standalone-windows" | "homebrew" | "npm" | "dev";
+export type InstallChannel = "standalone-mac" | "standalone-windows" | "standalone-linux" | "homebrew" | "npm" | "dev";
 
 export interface SupportBundleManifest {
   schema: 1;
@@ -169,7 +169,7 @@ export function detectInstallChannel(
 ): InstallChannel {
   const bundle = standaloneBundle(entryScript);
   if (bundle) {
-    return platform === "win32" ? "standalone-windows" : "standalone-mac";
+    return platform === "win32" ? "standalone-windows" : platform === "linux" ? "standalone-linux" : "standalone-mac";
   }
   const normalized = entryScript.replace(/\\/g, "/");
   if (/\/(?:opt\/homebrew|usr\/local\/Cellar|home\/linuxbrew)\b/i.test(normalized)) {

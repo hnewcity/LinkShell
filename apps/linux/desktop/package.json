@@ -1,6 +1,6 @@
 {
   "name": "@linkshell/linux-desktop",
-  "version": "0.10.179",
+  "version": "0.10.181",
   "private": true,
   "type": "module",
   "description": "LinkShell's Linux desktop: apps/desktop's Electron window with the bundled CLI, Host and linkshell-screen, as an AppImage, a .deb and a tarball.",
