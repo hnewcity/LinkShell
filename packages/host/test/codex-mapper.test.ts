@@ -496,6 +496,17 @@ describe("Codex Desktop's async questions", () => {
   };
   const expected = [{ id: JSON.stringify(["request_user_input_async", "call_06bc", 0]), title: "文字是否还会明显先于背景变化？", options: ["已经同步", "仍然文字先变"] }];
 
+  it("keeps an anchor for question-only items in both history and live completion", () => {
+    const item = { ...asked, text: "" };
+    const { map } = mapper();
+    const updates = map("item/completed", { threadId: "t", turnId: "u", item }).map(entry => entry.update);
+    expect(updates).toEqual(itemToHistory(item)?.updates);
+    expect(updates).toMatchObject([
+      { sessionUpdate: "agent_message_chunk", messageId: item.id },
+      { sessionUpdate: "ls_message_done", messageId: item.id, questions: expected },
+    ]);
+  });
+
   it("come with the message in history, quoted by the id Desktop's answer uses", () => {
     expect(itemToHistory(asked)?.updates.at(-1)).toEqual({
       sessionUpdate: "ls_message_done",
@@ -637,6 +648,49 @@ describe("token usage and mid-turn command streaming", () => {
         recencyAt: 0,
       }).updatedAt,
     ).toBe(5_000_000);
+  });
+
+  it("reconciles a missed completion from full snapshots while preserving interleaved partial answers and plans", () => {
+    const { map } = mapper();
+    const send = (method: string, params: object) => map(method, { threadId: "t", ...params }).map(e => e.update);
+    send("turn/started", { turn: { id: "turn", status: "inProgress" } });
+    const partial = { type: "agentMessage", phase: "partial_answer", id: "answer", text: "First" };
+    send("item/started", { item: partial });
+    send("item/agentMessage/delta", { itemId: "answer", delta: "Fir" });
+    expect(send("item/plan/delta", { itemId: "plan", delta: "Review" })).toHaveLength(1);
+    const final = { type: "agentMessage", phase: "final_answer", id: "final", text: "Done" };
+    expect(send("item/started", { item: final })).toEqual([]);
+    send("item/completed", { item: final });
+    const end = send("turn/completed", { turn: {
+      id: "turn", status: "completed", itemsView: "full", items: [partial, { type: "plan", id: "plan", text: "Review" }, final],
+    } });
+    expect(end).toMatchObject([
+      { sessionUpdate: "agent_message_chunk", messageId: "answer", content: { text: "First" }, replace: true },
+      { sessionUpdate: "ls_message_done", messageId: "answer" },
+      { sessionUpdate: "ls_message_done", messageId: "plan" },
+      { sessionUpdate: "ls_turn", state: "ended" },
+    ]);
+  });
+
+  it("keeps raw reasoning out of both live and replayed messages and corrects a summary at completion", () => {
+    const { map } = mapper();
+    const item = { type: "reasoning", id: "r", content: ["internal"] };
+    expect(itemToHistory(item)).toBeUndefined();
+    expect(map("item/reasoning/textDelta", { threadId: "t", itemId: "r", delta: "internal" })).toEqual([]);
+    map("item/reasoning/summaryTextDelta", { threadId: "t", itemId: "r", delta: "Sum" });
+    expect(map("item/completed", { threadId: "t", item: { ...item, summary: ["Summary"] } })[0]?.update)
+      .toMatchObject({ sessionUpdate: "agent_thought_chunk", replace: true, content: { text: "Summary" } });
+  });
+
+  it("keeps user-facing MCP blocks in their original order without agent-only text", () => {
+    const content = [
+      { type: "text", text: "Intro" }, { type: "audio", mimeType: "audio/wav", data: "UklGRg==" },
+      { type: "resource", resource: { uri: "attachment:notes", text: "Notes" } },
+      { type: "text", text: "Private", annotations: { audience: ["assistant"] } },
+      { type: "text", text: "End" },
+    ];
+    const call = itemToHistory({ type: "mcpToolCall", id: "m", server: "demo", tool: "read", status: "completed", result: { content } });
+    expect(call?.updates.at(-1)).toMatchObject({ content: [0, 1, 2, 4].map(index => ({ type: "content", content: content[index] })) });
   });
 
   it("retracts uncommitted streamed messages on retry, model reroute, superseding message, or completed turn while preserving interrupted turns", () => {

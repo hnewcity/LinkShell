@@ -17,6 +17,22 @@ export interface UpgradeManagerSpec {
   args: string[];
 }
 
+export interface UpgradeProgressEvent {
+  phase: "checking" | "installing" | "verifying_cli" | "restarting_host" | "verifying_host";
+  progress: number;
+  message: string;
+  detail?: string;
+}
+
+export interface RunUpgradeOptions {
+  check?: boolean;
+  /** Skip redundant registry lookup when the caller just checked the target version. */
+  targetVersion?: string;
+  onProgress?: (event: UpgradeProgressEvent) => void;
+  /** Optional streaming async package-manager runner used by detached remote upgrades. */
+  runInstall?: (spec: UpgradeManagerSpec, env?: NodeJS.ProcessEnv) => Promise<void>;
+}
+
 export const DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org";
 
 /** Infers which package manager installed this CLI from the resolved script path. */
@@ -113,8 +129,43 @@ export function resolveNpmRegistry(options: {
   return DEFAULT_NPM_REGISTRY;
 }
 
-function installedCli(manager: PackageManager): CliCommand {
-  const options: ExecFileSyncOptionsWithStringEncoding = { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] };
+/**
+ * Infers the npm global prefix from a resolved `linkshell-cli` script path (e.g.
+ * `/home/user/.npm-global/lib/node_modules/linkshell-cli/dist/cli/src/index.js` -> `/home/user/.npm-global`).
+ * Ensures `linkshell upgrade` updates in-place when installed via `install.sh` (`NPM_CONFIG_PREFIX=~/.npm-global`)
+ * without failing with EACCES against `/usr/local`.
+ */
+export function inferNpmInstallPrefix(resolvedPath: string): string | undefined {
+  const normalized = resolvedPath.replace(/\\/g, "/");
+  const posixMatch = /^(.+?)\/lib\/node_modules\/linkshell-cli(?:\/|$)/i.exec(normalized);
+  if (posixMatch?.[1]) return posixMatch[1];
+  const winMatch = /^([A-Za-z]:\/.+?)\/node_modules\/linkshell-cli(?:\/|$)/i.exec(normalized);
+  if (winMatch?.[1]) return winMatch[1];
+  return undefined;
+}
+
+function npmEnvForCurrentInstall(manager: PackageManager, resolvedEntry?: string): NodeJS.ProcessEnv | undefined {
+  if (manager !== "npm") return undefined;
+  let path = resolvedEntry;
+  if (!path) {
+    try {
+      path = realpathSync(process.argv[1]!);
+    } catch {
+      return undefined;
+    }
+  }
+  const prefix = inferNpmInstallPrefix(path);
+  if (!prefix) return undefined;
+  return { ...process.env, NPM_CONFIG_PREFIX: prefix, npm_config_prefix: prefix };
+}
+
+function installedCli(manager: PackageManager, npmEnv?: NodeJS.ProcessEnv): CliCommand {
+  const options: ExecFileSyncOptionsWithStringEncoding = {
+    encoding: "utf8",
+    timeout: 10_000,
+    stdio: ["ignore", "pipe", "pipe"],
+    ...(npmEnv ? { env: npmEnv } : {}),
+  };
   if (manager === "brew") {
     const prefix = execFileSync("brew", ["--prefix", "linkshell"], options).trim();
     return { command: join(prefix, "bin", "linkshell"), args: [] };
@@ -159,7 +210,7 @@ function isPermissionError(error: unknown): boolean {
   return /\bEACCES\b|\bEPERM\b|permission denied/i.test(text);
 }
 
-export async function runUpgrade(current: string, options: { check?: boolean } = {}): Promise<void> {
+export async function runUpgrade(current: string, options: RunUpgradeOptions = {}): Promise<void> {
   const style = stderrStyle();
   const app = standaloneBundle();
   if (app && !options.check) {
@@ -178,7 +229,15 @@ export async function runUpgrade(current: string, options: { check?: boolean } =
 
   const registry = resolveNpmRegistry();
   process.stderr.write(`\n  Current version: ${current}\n  Checking for updates...\n\n`);
-  const latest = await fetchLatestVersion(registry);
+  options.onProgress?.({
+    phase: "checking",
+    progress: 14,
+    message: "正在确认目标版本信息…",
+  });
+  const latest =
+    !options.check && options.targetVersion?.trim()
+      ? options.targetVersion.trim()
+      : await fetchLatestVersion(registry);
   if (!latest) {
     process.stderr.write(`  ${style.red("✗")} Could not reach npm registry (${registry}).\n\n`);
     process.exitCode = 1;
@@ -222,10 +281,21 @@ export async function runUpgrade(current: string, options: { check?: boolean } =
   if (latest !== current) {
     const manager = detectCurrentPackageManager();
     const spec = upgradeCommandForManager(manager);
+    const npmEnv = npmEnvForCurrentInstall(manager);
     process.stderr.write(`  New version available: ${current} → ${style.green(latest)}\n  Upgrading via ${spec.label}...\n`);
+    options.onProgress?.({
+      phase: "installing",
+      progress: 22,
+      message: `正在通过 ${spec.label} 下载并安装 v${latest}…`,
+      detail: `${spec.command} ${spec.args.join(" ")}`,
+    });
     try {
-      execFileSync(spec.command, spec.args, { stdio: "inherit", timeout: 120_000 });
-      cli = installedCli(manager);
+      if (options.runInstall) {
+        await options.runInstall(spec, npmEnv);
+      } else {
+        execFileSync(spec.command, spec.args, { stdio: "inherit", timeout: 120_000, ...(npmEnv ? { env: npmEnv } : {}) });
+      }
+      cli = installedCli(manager, npmEnv);
     } catch (error) {
       process.stderr.write(`\n  ${style.red("✗")} Upgrade failed: ${error instanceof Error ? error.message : String(error)}\n`);
       if (isPermissionError(error)) {
@@ -248,11 +318,36 @@ export async function runUpgrade(current: string, options: { check?: boolean } =
   }
 
   try {
+    options.onProgress?.({
+      phase: "verifying_cli",
+      progress: 74,
+      message: `正在校验新版本 CLI（v${latest}）…`,
+    });
     const installed = execFileSync(cli.command, [...cli.args, "--version"], { encoding: "utf8", timeout: 10_000 }).trim();
     if (installed !== latest) throw new Error(`Expected CLI ${latest}, but the installed command reports ${installed}. The running host was left alone.`);
     // npm replaces files; Homebrew can remove the old Cellar directory. Only
     // the newly installed CLI can safely launch the new host without cached code.
-    process.stderr.write(await runUpgradeWorker(cli));
+    options.onProgress?.({
+      phase: "restarting_host",
+      progress: 82,
+      message: `正在重启远程 Host 至 v${latest}（自动保留登录态与配对）…`,
+    });
+    const workerOut = options.onProgress
+      ? await runUpgradeWorker(cli, {
+          onLogLine: (line) => {
+            const verifying = /restarted|is running|gateway|verified/i.test(line);
+            options.onProgress?.({
+              phase: verifying ? "verifying_host" : "restarting_host",
+              progress: verifying ? 92 : 86,
+              message: verifying
+                ? `正在校验新版本 Host（v${latest}）与网关连接…`
+                : `正在重启远程 Host 至 v${latest}（自动保留登录态与配对）…`,
+              detail: line,
+            });
+          },
+        })
+      : await runUpgradeWorker(cli);
+    process.stderr.write(workerOut);
     process.stderr.write(`\n  ${style.green("✓")} LinkShell ${latest} is ready.\n\n`);
   } catch (error) {
     process.stderr.write(`\n  ${style.red("✗")} Could not finish the host update: ${error instanceof Error ? error.message : String(error)}\n`);

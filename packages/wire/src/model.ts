@@ -424,6 +424,8 @@ export const projectSummarySchema = z.object({
   sessionCount: z.number().int().nonnegative(),
   /** For a git repository: the branch checked out there now (or the abbreviated commit, on a detached HEAD). */
   branch: z.string().optional(),
+  /** For a git repository: its top-level working tree root (`git rev-parse --show-toplevel`). Absent from older hosts. */
+  gitRoot: z.string().optional(),
 });
 export type ProjectSummary = z.infer<typeof projectSummarySchema>;
 
@@ -455,6 +457,10 @@ export const hostFeatureCapabilitiesSchema = z.object({
   externalLockObservation: z.boolean().optional(),
   /** Host supports LinkShell Live realtime multimodal coaching & copilot sessions (`live.*`). */
   live: z.boolean().optional(),
+  /** Host supports remote-controlled version checks and upgrades (`machine.upgrade`). */
+  remoteUpgrade: z.boolean().optional(),
+  /** Host supports zero-network `machine.upgrade` `status` polling, live progress phases, and push notifications. */
+  remoteUpgradeProgress: z.boolean().optional(),
 });
 export type HostFeatureCapabilities = z.infer<typeof hostFeatureCapabilitiesSchema>;
 
@@ -544,6 +550,64 @@ export const machineMetricsSnapshotSchema = machineMetricsSchema.extend({
 });
 export type MachineMetricsSnapshot = z.infer<typeof machineMetricsSnapshotSchema>;
 
+export const machineUpgradeChannelSchema = z.enum([
+  "npm",
+  "pnpm",
+  "yarn",
+  "volta",
+  "bun",
+  "brew",
+  "standalone-mac",
+  "standalone-win",
+  "dev",
+  "unknown",
+]);
+export type MachineUpgradeChannel = z.infer<typeof machineUpgradeChannelSchema>;
+
+export const machineUpgradeStateSchema = z.enum(["idle", "running", "succeeded", "failed"]);
+export type MachineUpgradeState = z.infer<typeof machineUpgradeStateSchema>;
+
+export const machineUpgradePhaseSchema = z.enum([
+  "checking",
+  "preparing",
+  "installing",
+  "verifying_cli",
+  "restarting_host",
+  "verifying_host",
+  "interactive",
+  "succeeded",
+  "failed",
+]);
+export type MachineUpgradePhase = z.infer<typeof machineUpgradePhaseSchema>;
+
+export const machineUpgradeStatusSchema = z.object({
+  supported: z.boolean(),
+  mode: z.enum(["automatic", "interactive", "unsupported"]),
+  channel: machineUpgradeChannelSchema,
+  currentVersion: z.string(),
+  latestVersion: z.string().optional(),
+  updateAvailable: z.boolean(),
+  activeTurns: z.number().int().nonnegative(),
+  preservesAuth: z.boolean(),
+  state: machineUpgradeStateSchema,
+  /** Current stage of the remote upgrade (absent on hosts older than remoteUpgradeProgress). */
+  phase: machineUpgradePhaseSchema.optional(),
+  /** Coarse 0–100 progress estimate (absent on older hosts). */
+  progress: z.number().min(0).max(100).optional(),
+  /** Timestamp (ms) of the latest progress or log update from the updater. */
+  updatedAt: z.number().optional(),
+  /** Latest non-empty sanitized output line from the package manager or host updater. */
+  detail: z.string().optional(),
+  /** Recent sanitized log lines (bounded tail) for expandable live diagnostics. */
+  logTail: z.array(z.string()).max(20).optional(),
+  startedAt: z.number().optional(),
+  finishedAt: z.number().optional(),
+  targetVersion: z.string().optional(),
+  message: z.string().optional(),
+  reason: z.string().optional(),
+});
+export type MachineUpgradeStatus = z.infer<typeof machineUpgradeStatusSchema>;
+
 /** A server listening on the host, which a device can preview through the encrypted channel. */
 export const portInfoSchema = z.object({
   port: z.number().int().min(1).max(65535),
@@ -594,3 +658,20 @@ export const gatewayStatusSchema = z.object({
   devices: z.array(z.object({ id: z.string(), name: z.string(), pairedAt: z.number(), online: z.boolean() })),
 });
 export type GatewayStatus = z.infer<typeof gatewayStatusSchema>;
+
+/** One rate-limit or quota window for a model pool (e.g. "Weekly limit", "5h limit"). */
+export const modelQuotaWindowSchema = z.object({
+  label: z.string(),
+  /** Fraction remaining in [0, 1] (e.g. 0.65 -> 65% left). */
+  remainingFraction: z.number().min(0).max(1),
+  /** ISO-8601 timestamp or epoch ms when the quota window resets, when reported. */
+  resetAt: z.union([z.string(), z.number()]).optional(),
+});
+export type ModelQuotaWindow = z.infer<typeof modelQuotaWindowSchema>;
+
+/** Grouped model quota pool (e.g. "Gemini Models", "Claude and GPT models"). */
+export const modelQuotaGroupSchema = z.object({
+  label: z.string(),
+  windows: z.array(modelQuotaWindowSchema),
+});
+export type ModelQuotaGroup = z.infer<typeof modelQuotaGroupSchema>;

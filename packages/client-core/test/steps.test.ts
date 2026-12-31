@@ -10,6 +10,17 @@ import {
   isStep,
   MIN_FOLD,
   tallySteps,
+  cardsAtTurnEnd,
+  canReplayWidget,
+  mcpTranscriptWidget,
+  toolOutput,
+  transcriptDocument,
+  transcriptDocuments,
+  transcriptDocumentBase,
+  documentSections,
+  sectionQuote,
+  transcriptAdapter,
+  transcriptParts,
   type Step,
   type TimelineItem,
 } from "../src/index.js";
@@ -322,5 +333,94 @@ describe("finished-turn work folding across all agents", () => {
       turnActive: cancelled.turnActive,
     });
     expect(cancelledRows.map((r) => (r.type === "item" ? r.item.id : r.type))).toEqual(["u2", "m-cut", "turn-end-15"]);
+  });
+});
+
+describe("transcript adapters", () => {
+  it("retains original positions across display changes and does not reuse stale folded rows", () => {
+    const items: TimelineItem[] = [
+      { kind: "thought", text: "summary", id: "note", streaming: false, ts: 1 },
+      read("one.ts"), read("two.ts"),
+      { kind: "agent", text: "", questions: [{ id: "q", title: "Continue?", options: [] }], streaming: false, id: "ask", ts: 2 },
+    ];
+    const open = new Set<string>();
+    const shown = (agent: string, mode: "normal" | "thinking" | "verbose") =>
+      foldTurnTimeline(items, open, { agent, mode }).map(row => row.type === "item" ? row.item.id : row.type);
+    expect(shown("claude", "normal")).toEqual(["steps", "ask"]);
+    expect(shown("claude", "thinking")).toEqual(["note", "steps", "ask"]);
+    expect(shown("claude", "verbose")).toEqual(items.map(item => item.id));
+    expect(shown("codex", "verbose")).toEqual(items.slice(1).map(item => item.id));
+    expect(transcriptAdapter("unknown", "verbose")).toBe(transcriptAdapter());
+  });
+
+  it("keeps Antigravity focus and deliverables out of ordinary step groups", () => {
+    const focus = tool({ name: "update_focus", rawInput: { focus: "Review" } });
+    const artifact = tool({ name: "write_to_file", toolKind: "edit", rawInput: { IsArtifact: true },
+      content: [{ type: "diff", path: "/project/walkthrough.md", oldText: null, newText: "## Done" }] });
+    const items = [read("a"), read("b"), focus, artifact];
+    for (const agent of ["agy", "antigravity"]) {
+      const rows = foldTurnTimeline(items, new Set(), { agent });
+      expect(rows.map(row => row.type === "item" ? row.item.id : row.type)).toEqual(["steps", focus.id, artifact.id]);
+      expect(transcriptAdapter(agent).tool(artifact, "en")).toMatchObject({ emphasis: "artifact", markdown: "## Done" });
+    }
+  });
+
+  it("keeps the task list and the implementation plan addressable across interleaved updates", () => {
+    let view = emptyView("agy:s");
+    const task = { content: "Review", priority: "medium" } as const;
+    view = applyUpdate(view, { sessionUpdate: "plan", entries: [{ ...task, status: "pending" }] }, 1, "a");
+    view = applyUpdate(view, { sessionUpdate: "plan", planId: "agy-plan:r1", markdown: "# Proposal", entries: [] }, 2, "b");
+    view = applyUpdate(view, { sessionUpdate: "plan", entries: [{ ...task, status: "completed" }] }, 3, "c");
+    expect(view.items).toMatchObject([{ entries: [{ status: "completed" }] }, { markdown: "# Proposal" }]);
+    const reply: TimelineItem = { kind: "agent", id: "reply", text: "Ready", streaming: false, ts: 4 };
+    expect(cardsAtTurnEnd([...view.items, reply])).toEqual([view.items[1], reply, view.items[0]]);
+    expect(view.items.every(item => transcriptDocument(item, transcriptAdapter("antigravity"), "zh"))).toBe(true);
+  });
+
+  it("keeps MCP results visible after progress, even if a same-named tool has an incomplete replay", () => {
+    const item = tool({
+      detail: { type: "mcp", server: "planner", tool: "update_plan", app: { resourceUri: "ui://planner" } },
+      output: "Reading file…\n", content: [{ type: "content", content: { type: "text", text: "Done" } }],
+      rawOutput: { truncated: true, content: [] },
+    });
+    expect(toolOutput(item)).toBe("Reading file…\nDone");
+    expect(canReplayWidget(mcpTranscriptWidget(item)!)).toBe(false);
+    const failed = tool({ ...read("missing"), status: "failed" });
+    const rows = foldTurnTimeline([read("a"), failed, read("b"), item], new Set(), { agent: "gemini" });
+    expect(rows.flatMap(row => row.type === "item" ? [row.item] : [])).toEqual(expect.arrayContaining([failed, item]));
+  });
+
+  it("keeps same-name artifacts in different folders separate and quotes a section with its nested code", () => {
+    const path = "/brain/a/walkthrough.md";
+    const other = "/brain/b/walkthrough.md";
+    const source = ["# Report", "## Review", "```md", "## Example", "```", "### Result", "OK", "## Next", "Later"].join("\n");
+    const artifacts = [write(path), write(other), edit(path)].map(item => ({ ...item, rawInput: { IsArtifact: true } }));
+    const docs = [...transcriptDocuments(artifacts, transcriptAdapter("antigravity"), "en").values()];
+    expect(docs[0]?.title).toContain("1/2");
+    expect(docs[1]?.title).not.toContain("1/2");
+    expect(docs[2]?.title).toContain("2/2");
+    const partial = tool({ toolKind: "edit", content: [{ type: "diff", path, oldText: null,
+      newText: "## Report\n… [已省略 48 KB，完整内容在电脑上]" }] });
+    expect(transcriptAdapter("agy").tool({ ...partial, rawInput: { IsArtifact: true } }, "en").markdown).toBeUndefined();
+    expect(transcriptDocumentBase("file:///brain/a/walkthrough.md", "/project")).toBe("/brain/a");
+    const sections = documentSections(source);
+    expect(sections.map(s => s.title)).toEqual(["Review", "Result", "Next"]);
+    const quote = sectionQuote(source, path, sections[0]!);
+    expect(quote).toContain("walkthrough.md · L2");
+    expect(quote).toContain("### Result\nOK");
+    expect(quote).not.toContain("## Next");
+  });
+
+  it("distinguishes Codex references from code examples and preserves surrounding text", () => {
+    const ref = '::codex-inline-vis{file="chart.html"}';
+    const example = ["```text", ref, "```"].join("\n");
+    expect(transcriptParts(example, false)).toBeUndefined();
+    expect(transcriptParts(ref.slice(0, 12), true)).toEqual([{ type: "pending" }]);
+    expect(transcriptParts(ref.slice(0, -3), true)).toEqual([{ type: "pending" }]);
+    const parts = transcriptParts([example, ref, "Result", '\ue200visualize\ue202{"path":"plot.html"}\ue201'].join("\n"), false);
+    expect(parts).toEqual([
+      { type: "text", text: example + "\n" }, { type: "visualization", file: "chart.html" },
+      { type: "text", text: "Result\n" }, { type: "visualization", file: "plot.html" },
+    ]);
   });
 });

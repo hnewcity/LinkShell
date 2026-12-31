@@ -1,6 +1,6 @@
 import type { AsyncQuestion, ContentBlock, QuestionAnswer, SessionConfigOption } from "@linkshell/wire";
 import { ComputerPreviewVisible, setComputerPreviewMode, useComputerPreview } from "@/lib/use-computer-preview";
-import { answeredQuestions, liveTurnMode, shownQueue, workflowIsLive, type TimelineItem } from "@linkshell/client-core";
+import { transcriptAdapter, transcriptCopy, type TranscriptMode, answeredQuestions, liveTurnMode, shownQueue, workflowIsLive, type TimelineItem } from "@linkshell/client-core";
 import * as Clipboard from "expo-clipboard";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { confirmDelete, renameSession, toggleArchived } from "@/lib/session-actions";
@@ -40,6 +40,7 @@ import { describeActionError, useLocale } from "@/lib/locale";
 import { headerBarMaterial } from "@/lib/bar-material";
 import { isMcpAppsCapable } from "@/lib/mcp-app";
 import { useActions, useClient, useConnection, useConnectionSettling, useConnectionStatus, useSessionSubscription } from "@/lib/client";
+import { listComputers, useComputers } from "@/lib/computers";
 import { sessionTitle } from "@/lib/describe";
 import { baseName } from "@/lib/format";
 import { haptics } from "@/lib/haptics";
@@ -131,15 +132,41 @@ function HeaderTitle({
 
 export function SessionScreen() {
   useColorScheme();
-  const { id, panel, quickVoice } = useLocalSearchParams<{ id: string; panel?: string; quickVoice?: string }>();
+  const { id, panel, quickVoice, computerKey } = useLocalSearchParams<{
+    id: string;
+    panel?: string;
+    quickVoice?: string;
+    computerKey?: string;
+  }>();
+  const focused = useIsFocused();
+  const { t } = useLocale();
+  const { computer } = useConnection();
+  const saved = useComputers((state) => state.saved);
+  const live = useComputers((state) => state.live);
+  const lanHosts = useComputers((state) => state.lanHosts);
+  const hasTarget = !computerKey || listComputers({ saved, live, lanHosts }).some((entry) => entry.key === computerKey);
+  const matchingComputer = !computerKey || computerKey === computer.key;
+  useEffect(() => {
+    if (focused && computerKey && hasTarget && !matchingComputer) {
+      useComputers.getState().select(computerKey);
+    }
+  }, [focused, computerKey, hasTarget, matchingComputer]);
   const initialPanel: Panel | undefined =
     panel === "preview" || panel === "changes" || panel === "side" || panel === "terminal" || panel === "files"
       ? panel
       : undefined;
+  if (computerKey && hasTarget && !matchingComputer) {
+    return (
+      <AdaptivePage surface="plain">
+        <Stack.Screen options={{ title: "", headerTransparent: true, headerShadowVisible: false }} />
+        <LoadingState label={t("common.loading")} />
+      </AdaptivePage>
+    );
+  }
   return (
     <AdaptivePage surface="plain">
       <SessionWorkspace
-        key={id}
+        key={`${computer.key}:${id}`}
         sessionId={id}
         initialPanel={initialPanel}
       >
@@ -600,9 +627,8 @@ export function SessionContent({
 
   const openOutline = useCallback(() => setOutlineOpen(true), []);
   const closeOutline = useCallback(() => setOutlineOpen(false), []);
-  const onSelectOutlineIndex = useCallback((timelineIndex: number) => {
-    const targetId = timelineItemsRef.current[timelineIndex]?.id;
-    if (targetId) listRef.current?.scrollToItemId(targetId, true);
+  const onSelectOutlineItem = useCallback((targetId: string) => {
+    listRef.current?.scrollToItemId(targetId, true);
   }, []);
   const handlePreviewProbeState = useCallback((active: boolean, mode: "shown" | "collapsed" | "hidden") => {
     hasComputerPreviewRef.current = active;
@@ -644,9 +670,22 @@ export function SessionContent({
   const paneOpenTerminal = onOpenTerminal ?? paneHeader?.onOpenTerminal ?? workspace?.openTerminal;
   const paneOpenFiles = onOpenFiles ?? paneHeader?.onOpenFiles ?? workspace?.openFiles;
 
+  const [transcriptMode, setTranscriptMode] = useState<TranscriptMode>("normal");
+  const transcriptModes = transcriptAdapter(summary?.agent).modes;
   const moreMenuItems = useMemo<HeaderMenuItem[]>(() => {
     if (!summaryCwd || summaryNativeId === undefined) return EMPTY_MENU_ITEMS;
     return [
+      ...(transcriptModes.length > 1 ? [{
+        section: "view",
+        title: transcriptCopy(locale).view,
+        subtitle: transcriptCopy(locale)[transcriptMode],
+        icon: { sf: "text.alignleft", md: "subject" } as const,
+        children: transcriptModes.map(mode => ({
+          title: transcriptCopy(locale)[mode],
+          icon: mode === transcriptMode ? { sf: "checkmark", md: "check" } as const : { sf: "text.alignleft", md: "subject" } as const,
+          onPress: () => setTranscriptMode(mode),
+        })),
+      }] : []),
       ...(canAskQuote
         ? [
             {
@@ -859,6 +898,9 @@ export function SessionContent({
       },
     ];
   }, [
+    transcriptModes,
+    transcriptMode,
+    locale,
     summaryCwd,
     summaryNativeId,
     summaryArchived,
@@ -1250,6 +1292,7 @@ export function SessionContent({
                             items={timelineItems}
                             turnBreaks={view?.turnBreaks}
                             agent={summary.agent}
+                            mode={transcriptMode}
                             turnDurations={view?.turnDurations}
                             planId={view?.planId}
                             turnActive={turnActive}
@@ -1375,7 +1418,8 @@ export function SessionContent({
             visible={outlineOpen}
             items={timelineItems}
             onClose={closeOutline}
-            onSelectIndex={onSelectOutlineIndex}
+            agent={summary?.agent}
+            onSelectItem={onSelectOutlineItem}
           />
         </View>
       </ContentHeight>

@@ -13,6 +13,8 @@ import {
   machineInfoSchema,
   machineKeepAwakeSchema,
   machineMetricsSnapshotSchema,
+  machineUpgradeStatusSchema,
+  modelQuotaGroupSchema,
   portInfoSchema,
   projectSummarySchema,
   terminalInfoSchema,
@@ -249,6 +251,14 @@ const coreMethods = {
     params: z.object({ name: z.string().trim().max(40) }),
     result: machineInfoSchema,
   },
+  "machine.upgrade": {
+    params: z.object({
+      action: z.enum(["check", "status", "start"]).default("check"),
+      /** Allow interrupting active running turns when explicitly confirmed by the user. */
+      force: z.boolean().optional(),
+    }),
+    result: machineUpgradeStatusSchema,
+  },
   "projects.list": {
     params: z.object({ limit: z.number().int().positive().max(200).optional() }),
     result: z.object({ projects: z.array(projectSummarySchema) }),
@@ -290,13 +300,27 @@ const coreMethods = {
       cwd: z.string().optional(),
       /** Preview settings supported by a selected model without changing the agent's default. */
       model: z.string().optional(),
+      /** Bypass host model/quota caches for an explicit manual refresh. */
+      refresh: z.boolean().optional(),
     }),
     result: z.object({
       /** As a session's model option lists them (`group`: the heading some agents put models under). */
-      models: z.array(z.object({ value: z.string(), name: z.string(), description: z.string().optional(), group: z.string().optional() })),
+      models: z.array(
+        z.object({
+          value: z.string(),
+          name: z.string(),
+          description: z.string().optional(),
+          badge: z.string().optional(),
+          group: z.string().optional(),
+        }),
+      ),
       current: z.string().optional(),
       /** Settings available before the first prompt; omitted by older hosts or agents without a template. */
       config: z.array(sessionConfigOptionSchema).optional(),
+      /** Optional model usage/quota pools reported by the agent (e.g. Antigravity / Codex). */
+      quotas: z.array(modelQuotaGroupSchema).optional(),
+      /** Opaque hash of the agent's active provider/config state; clients invalidate remembered models when this changes. */
+      configEpoch: z.string().optional(),
     }),
   },
   "sessions.create": {
@@ -374,6 +398,11 @@ const coreMethods = {
       supportsRetract: z.boolean().optional(),
     }),
     result: z.object({ events: z.array(sessionEventSchema), startSeq: z.number().int().nonnegative() }),
+  },
+  /** A named HTML fragment under the owning Codex thread's visualization directory. */
+  "sessions.visualization": {
+    params: z.object({ sessionId: z.string().min(1), file: z.string().min(1).max(2048) }),
+    result: z.object({ html: z.string() }),
   },
   /** The sub-agents this session started, newest first, wherever in its history they are. */
   "sessions.subagents": {
@@ -1040,6 +1069,7 @@ export function isMethodName(name: string): name is MethodName {
 
 export const notifications = {
   "machine.changed": machineInfoSchema,
+  "machine.upgrade": machineUpgradeStatusSchema,
   "agent.changed": z.object({ agent: agentInfoSchema }),
   "agent.interaction": z.object({ agent: z.string(), request: z.union([pendingPermissionSchema, z.object({ requestId: z.string(), resolved: z.literal(true) })]) }),
   "session.notice": z.object({ sessionId: z.string(), notice: sessionNoticeSchema }),

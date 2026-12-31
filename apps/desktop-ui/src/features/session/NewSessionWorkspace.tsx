@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createSubmissionRequestId,
+  isToggleConfigOption,
   resolveSubmissionId,
   type ClientState,
 } from "@linkshell/client-core";
@@ -42,17 +43,19 @@ import {
 import { LocalHostRecovery } from "../shell/LocalHostRecovery";
 import { ApprovalCard } from "./ApprovalQuestionCards";
 import { ComposerBox } from "./ComposerBox";
+import {
+  ComposerEffortPicker,
+  ComposerModePicker,
+  ComposerModelPicker,
+  isEffortConfigOption,
+  resolveFastToggleMeta,
+} from "./ComposerConfigPickers";
 import { DirectoryPickerDialog } from "./DirectoryPickerDialog";
 import {
   attachmentsNeedUpload,
   basenameOfPath,
   buildPromptContentBlocks,
-  configCategoryIcon,
-  configOptionDisplayLabel,
-  configValueDisplayName,
   describeActionError,
-  formatConfigOptionLabel,
-  formatConfigValueHint,
   formatModelOptionLabel,
   newSessionCommands,
   reportOnFailure,
@@ -224,20 +227,37 @@ export function NewSessionWorkspace({
     values: Record<string, string>;
   }>();
   const [modelsRevision, setModelsRevision] = useState(0);
+  const [modelsForceRefresh, setModelsForceRefresh] = useState(0);
 
-  const pickedModel =
+  const rememberedAgent = remembered.agents[agentId];
+  const pickedModelForQuery =
     pickedModelState?.agent === agentId
       ? pickedModelState.model
-      : remembered.agents[agentId]?.model;
+      : rememberedAgent?.model;
 
   const listedModels = useAgentModels(
     connection?.store,
     agentId,
     cwd,
     online && usable,
-    pickedModel,
+    pickedModelForQuery,
     modelsRevision,
+    modelsForceRefresh,
   );
+
+  // If the agent's provider/config changed since the last saved preference, drop the stale
+  // remembered model/config and immediately adopt the new provider's default.
+  const staleRememberedProvider = Boolean(
+    rememberedAgent?.configEpoch &&
+      listedModels?.configEpoch &&
+      rememberedAgent.configEpoch !== listedModels.configEpoch,
+  );
+  const pickedModel =
+    pickedModelState?.agent === agentId
+      ? pickedModelState.model
+      : staleRememberedProvider
+        ? undefined
+        : rememberedAgent?.model;
 
   const validatedModel = modelToCreate(listedModels, pickedModel);
   const shownModel = listedModels?.models.find(
@@ -245,7 +265,7 @@ export function NewSessionWorkspace({
   );
 
   const configScopeKey = JSON.stringify([agentId, cwd.trim()]);
-  const rememberedConfig = remembered.agents[agentId]?.config;
+  const rememberedConfig = staleRememberedProvider ? undefined : rememberedAgent?.config;
   const effectivePickedConfig = useMemo(
     () => ({
       ...rememberedConfig,
@@ -260,9 +280,35 @@ export function NewSessionWorkspace({
   );
 
   const modeOption = useMemo(
-    () => options.find((opt) => opt.category === "mode"),
+    () => options.find((opt) => opt.category === "mode" && !isToggleConfigOption(opt)),
     [options],
   );
+
+  const fastToggleOption = useMemo(
+    () => options.find((opt) => resolveFastToggleMeta(opt) !== null),
+    [options],
+  );
+
+  const { primaryOptions, foldedToggles, combinedEffortOption } = useMemo(() => {
+    const toggles: typeof options = [];
+    const primary: typeof options = [];
+    for (const opt of options) {
+      if (modeOption && isToggleConfigOption(opt)) toggles.push(opt);
+      else primary.push(opt);
+    }
+    const hasModelPicker = Boolean(listedModels && listedModels.models.length > 0);
+    const pairedEffort = hasModelPicker
+      ? primary.find((opt) => isEffortConfigOption(opt))
+      : undefined;
+    const visiblePrimary = pairedEffort
+      ? primary.filter((opt) => opt.id !== pairedEffort.id)
+      : primary;
+    return {
+      primaryOptions: visiblePrimary,
+      foldedToggles: toggles,
+      combinedEffortOption: pairedEffort,
+    };
+  }, [listedModels, modeOption, options]);
 
   const updateConfigOption = useCallback(
     (optionId: string, value: string) => {
@@ -272,9 +318,10 @@ export function NewSessionWorkspace({
       });
       sessionPreferences.remember(machine?.machineId, agentId, {
         config: { [optionId]: value },
+        ...(listedModels?.configEpoch ? { configEpoch: listedModels.configEpoch } : {}),
       });
     },
-    [agentId, configScopeKey, effectivePickedConfig, machine?.machineId],
+    [agentId, configScopeKey, effectivePickedConfig, listedModels?.configEpoch, machine?.machineId],
   );
 
   const handleCycleMode = useCallback(() => {
@@ -570,14 +617,16 @@ export function NewSessionWorkspace({
           <header className="ls-start-hero">
             <span className="ls-start-mark" aria-hidden="true">
               {agentId ? (
-                <AgentMark agent={agentId} size={30} />
+                <span className="ls-start-agent-emblem">
+                  <AgentMark agent={agentId} size={26} />
+                </span>
               ) : (
                 <img
                   src="/favicon.png"
                   alt=""
                   draggable={false}
-                  width={30}
-                  height={30}
+                  width={32}
+                  height={32}
                   data-icon="linkshell-mark"
                   className="desktop-sidebar-brand__logo desktop-sidebar-brand__logo--hero"
                 />
@@ -841,105 +890,144 @@ export function NewSessionWorkspace({
                   title={copy.refreshModels}
                   onClick={() => setModelsRevision((v) => v + 1)}
                 >
-                  <DesktopIcon name="sparkles" size="xs" />
+                  {agentId ? <AgentMark agent={agentId} size={13} /> : <DesktopIcon name="cpu" size="xs" />}
                   <span>{copy.defaultModel}</span>
                 </button>
               )}
 
               {Boolean(listedModels && listedModels.models.length > 0) && (
-                <Menu
-                  className="new-session-menu"
-                  placement="top-start"
-                  trigger={
-                    <button
-                      type="button"
-                      className="ls-composer-chip"
-                      aria-label="选择模型"
-                      disabled={creating}
-                    >
-                      <DesktopIcon name="sparkles" size="xs" />
-                      <span>
-                        {shownModel ? formatModelOptionLabel(shownModel, locale) : copy.defaultModel}
-                      </span>
-                      <DesktopIcon name="chevron-down" size="xs" />
-                    </button>
+                <ComposerModelPicker
+                  agent={agentId}
+                  locale={locale}
+                  menuClassName="new-session-menu"
+                  optionClassName="new-session-option"
+                  triggerClassName="ls-composer-chip"
+                  triggerAriaLabel="选择模型"
+                  heading={t("desktop.composer.model")}
+                  currentValue={shownModel?.value ?? ""}
+                  currentLabel={
+                    shownModel ? formatModelOptionLabel(shownModel, locale) : copy.defaultModel
                   }
-                >
-                  <MenuLabel>{t("desktop.composer.model")}</MenuLabel>
-                  <MenuRadioGroup
-                    value={shownModel?.value ?? ""}
-                    onValueChange={(value) => {
-                      setPickedModelState({ agent: agentId, model: value });
-                      sessionPreferences.remember(machine?.machineId, agentId, {
-                        model: value,
-                      });
-                    }}
-                  >
-                    {listedModels!.models.map((entry) => {
-                      const label = formatModelOptionLabel(entry, locale);
-                      const defaultTag = formatOptionValueName("default", locale);
-                      const note = [
-                        entry.value === listedModels!.current && !label.startsWith(defaultTag)
-                          ? defaultTag
-                          : undefined,
-                        entry.description,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ");
-                      return (
-                        <MenuRadioItem key={entry.value} value={entry.value}>
-                          <span className="new-session-option ls-composer-chip-option">
-                            <span>{label}</span>
-                            {note && <small className="ls-composer-chip-desc">{note}</small>}
-                          </span>
-                        </MenuRadioItem>
-                      );
-                    })}
-                  </MenuRadioGroup>
-                </Menu>
+                  defaultBadgeLabel={formatOptionValueName("default", locale)}
+                  refreshLabel={copy.refreshModels}
+                  quotas={listedModels?.quotas}
+                  disabled={creating}
+                  effort={
+                    combinedEffortOption
+                      ? {
+                          option: combinedEffortOption,
+                          locale,
+                          fastToggle: fastToggleOption,
+                          onSelectFastValue: fastToggleOption
+                            ? (nextVal) => updateConfigOption(fastToggleOption.id, nextVal)
+                            : undefined,
+                          onSelect: (val) => updateConfigOption(combinedEffortOption.id, val),
+                        }
+                      : undefined
+                  }
+                  entries={listedModels!.models.map((entry) => {
+                    const label = formatModelOptionLabel(entry, locale);
+                    const defaultTag = formatOptionValueName("default", locale);
+                    return {
+                      value: entry.value,
+                      label,
+                      description: entry.description,
+                      badge: entry.badge,
+                      group: entry.group,
+                      isDefault:
+                        entry.value === listedModels!.current && !label.startsWith(defaultTag),
+                    };
+                  })}
+                  onRefresh={online ? () => setModelsForceRefresh((v) => v + 1) : undefined}
+                  onOpen={online ? () => setModelsRevision((v) => v + 1) : undefined}
+                  onSelect={(value) => {
+                    setPickedModelState({ agent: agentId, model: value });
+                    sessionPreferences.remember(machine?.machineId, agentId, {
+                      model: value,
+                      ...(listedModels?.configEpoch ? { configEpoch: listedModels.configEpoch } : {}),
+                    });
+                  }}
+                />
               )}
 
               {/* Pre-session Mode & Reasoning Effort pickers */}
-              {options.map((option) => (
-                <Menu
-                  key={option.id}
-                  className="new-session-menu"
-                  placement="top-start"
-                  trigger={
-                    <button
-                      type="button"
-                      className="ls-composer-chip"
-                      data-category={option.category}
-                      disabled={creating}
-                      aria-label={formatConfigOptionLabel(option, locale)}
-                    >
-                      <DesktopIcon
-                        name={configCategoryIcon(option.category, option.current)}
-                        size="xs"
-                      />
-                      <span>{configOptionDisplayLabel(option, locale)}</span>
-                      <DesktopIcon name="chevron-down" size="xs" />
-                    </button>
-                  }
-                >
-                  <MenuRadioGroup
-                    value={option.current}
-                    onValueChange={(val) => updateConfigOption(option.id, val)}
-                  >
-                    {option.values.map((entry) => {
-                      const hint = formatConfigValueHint(option, entry.value, locale);
-                      return (
-                        <MenuRadioItem key={entry.value} value={entry.value}>
-                          <span className="new-session-option ls-composer-chip-option">
-                            <span>{configValueDisplayName(option, entry, locale)}</span>
-                            {hint && <small className="ls-composer-chip-desc">{hint}</small>}
-                          </span>
-                        </MenuRadioItem>
-                      );
-                    })}
-                  </MenuRadioGroup>
-                </Menu>
-              ))}
+              {primaryOptions.map((option) =>
+                isEffortConfigOption(option) ? (
+                  <ComposerEffortPicker
+                    key={option.id}
+                    agent={agentId}
+                    modelLabel={
+                      shownModel ? formatModelOptionLabel(shownModel, locale) : undefined
+                    }
+                    fastToggle={fastToggleOption}
+                    onSelectFastValue={
+                      fastToggleOption
+                        ? (nextVal) => updateConfigOption(fastToggleOption.id, nextVal)
+                        : undefined
+                    }
+                    modelSwitch={
+                      listedModels && listedModels.models.length > 1
+                        ? {
+                            heading: t("desktop.composer.model"),
+                            currentValue: shownModel?.value ?? "",
+                            currentLabel: shownModel
+                              ? formatModelOptionLabel(shownModel, locale)
+                              : copy.defaultModel,
+                            defaultBadgeLabel: formatOptionValueName("default", locale),
+                            refreshLabel: copy.refreshModels,
+                            optionClassName: "new-session-option",
+                            entries: listedModels.models.map((entry) => {
+                              const label = formatModelOptionLabel(entry, locale);
+                              const defaultTag = formatOptionValueName("default", locale);
+                              return {
+                                value: entry.value,
+                                label,
+                                description: entry.description,
+                                badge: entry.badge,
+                                group: entry.group,
+                                isDefault:
+                                  entry.value === listedModels.current &&
+                                  !label.startsWith(defaultTag),
+                              };
+                            }),
+                            onRefresh: online ? () => setModelsForceRefresh((v) => v + 1) : undefined,
+                            onSelect: (value) => {
+                              setPickedModelState({ agent: agentId, model: value });
+                              sessionPreferences.remember(machine?.machineId, agentId, {
+                                model: value,
+                                ...(listedModels.configEpoch
+                                  ? { configEpoch: listedModels.configEpoch }
+                                  : {}),
+                              });
+                            },
+                          }
+                        : undefined
+                    }
+                    menuClassName="new-session-menu"
+                    triggerClassName="ls-composer-chip"
+                    option={option}
+                    locale={locale}
+                    disabled={creating}
+                    onSelect={(val) => updateConfigOption(option.id, val)}
+                  />
+                ) : (
+                  <ComposerModePicker
+                    key={option.id}
+                    menuClassName="new-session-menu"
+                    optionClassName="new-session-option"
+                    triggerClassName="ls-composer-chip"
+                    option={option}
+                    toggles={option.id === modeOption?.id ? foldedToggles : undefined}
+                    togglesLabel={t("desktop.composer.modeToggles")}
+                    locale={locale}
+                    disabled={creating}
+                    onSelect={(val) => updateConfigOption(option.id, val)}
+                    onToggleOption={(toggleOpt, nextOn) =>
+                      updateConfigOption(toggleOpt.id, nextOn ? "on" : "off")
+                    }
+                  />
+                ),
+              )}
             </>
           }
           rightControls={

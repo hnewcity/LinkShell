@@ -1,8 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  formatConfigOptionDescription,
   computeSubmissionFingerprint,
   emptyView,
   hasHostFeature,
+  isToggleConfigOption,
   resolveSubmissionId,
   liveTurnMode,
   shownQueue,
@@ -21,6 +23,7 @@ import {
   RpcError,
   displayModelName,
   type AppErrorCode,
+  type ModelQuotaGroup,
   type SessionConfigOption,
   type SessionSummary,
 } from "@linkshell/wire";
@@ -34,6 +37,7 @@ import {
   diffReviewStore,
   draftKeyFor,
   formatDiffReviewPrompt,
+  formatOptionValueName,
   reportDesktopError,
   routerStore,
   sessionTitle,
@@ -46,18 +50,24 @@ import {
   type Locale,
   type PastedTextBlock,
 } from "@/core";
-import { AgentMark, DesktopIcon } from "@/icons";
+import { DesktopIcon } from "@/icons";
 import {
   Button,
   IconButton,
-  Menu,
-  MenuRadioGroup,
-  MenuRadioItem,
   StatusDot,
   Tooltip,
   useDialogs,
 } from "@/primitives";
 import { ComposerBox } from "./ComposerBox";
+import {
+  ComposerEffortPicker,
+  ComposerModePicker,
+  ComposerModelPicker,
+  isEffortConfigOption,
+  resolveFastToggleMeta,
+  type CombinedEffortConfig,
+  type EffortInlineModelSwitch,
+} from "./ComposerConfigPickers";
 import {
   composerQuotes,
   composeTextWithQuotes,
@@ -548,6 +558,27 @@ export const SessionComposer = memo(function SessionComposer({
   const showExternalLockBanner =
     multiClientDesktop && externalLockFallback?.sessionId === session.id;
   const [confirmingSend, setConfirmingSend] = useState(false);
+  const [modelQuotas, setModelQuotas] = useState<ModelQuotaGroup[] | undefined>(undefined);
+  const refreshModelsAndQuotas = useCallback(
+    (forceRefresh = false) => {
+      if (!online) return;
+      const state = connection.store.getState();
+      const req = forceRefresh
+        ? state.agentModels(session.agent, session.cwd, undefined, true)
+        : state.agentModels(session.agent, session.cwd);
+      void req
+        .then((res) => {
+          if (Array.isArray(res?.quotas)) {
+            setModelQuotas(res.quotas.length > 0 ? res.quotas : undefined);
+          }
+        })
+        .catch(() => {});
+    },
+    [online, connection, session.agent, session.cwd],
+  );
+  useEffect(() => {
+    setModelQuotas(undefined);
+  }, [connection, session.agent, session.cwd]);
   const [forking, setForking] = useState(false);
   const [rechecking, setRechecking] = useState(false);
 
@@ -635,13 +666,13 @@ export const SessionComposer = memo(function SessionComposer({
     [agentCapabilities, copy, locale, session.agent, sideCommand, viewCommands, viewConfig],
   );
 
-  // Order config options cleanly: model -> mode -> effort -> other
+  // Order config options cleanly like Codex: model -> effort -> model_config -> mode (+ folded toggles) -> other
   const orderedConfigs = useMemo(() => {
     const rank: Record<string, number> = {
       model: 0,
-      mode: 1,
-      effort: 2,
-      model_config: 3,
+      effort: 1,
+      model_config: 2,
+      mode: 3,
       other: 4,
     };
     const next = [...(viewConfig ?? [])].filter((opt) => opt.values.length > 0);
@@ -659,9 +690,71 @@ export const SessionComposer = memo(function SessionComposer({
   }, [session.model, viewConfig]);
 
   const modeOption = useMemo(
-    () => orderedConfigs.find((opt) => opt.category === "mode"),
+    () => orderedConfigs.find((opt) => opt.category === "mode" && !isToggleConfigOption(opt)),
     [orderedConfigs],
   );
+
+  const modelOption = useMemo(
+    () => orderedConfigs.find((opt) => opt.category === "model"),
+    [orderedConfigs],
+  );
+  const activeModelLabel = modelOption
+    ? configOptionDisplayLabel(modelOption, locale)
+    : session.model?.trim()
+      ? displayModelName(session.model.trim())
+      : undefined;
+
+  const fastToggleOption = useMemo(
+    () => orderedConfigs.find((opt) => resolveFastToggleMeta(opt) !== null),
+    [orderedConfigs],
+  );
+
+  const inlineModelSwitch: EffortInlineModelSwitch | undefined = useMemo(() => {
+    if (!modelOption || modelOption.values.length < 2) return undefined;
+    return {
+      heading: formatConfigOptionLabel(modelOption, locale),
+      currentValue: modelOption.current,
+      currentLabel: configOptionDisplayLabel(modelOption, locale),
+      defaultBadgeLabel: formatOptionValueName("default", locale),
+      refreshLabel: copy.refreshModels,
+      optionClassName: "composer-chip-option",
+      entries: modelOption.values.map((entry) => ({
+        value: entry.value,
+        label: configValueDisplayName(modelOption, entry, locale),
+        description: formatConfigValueHint(modelOption, entry.value, locale),
+        badge: entry.badge,
+        group: entry.group,
+        isDefault: entry.value === "default",
+      })),
+      onRefresh: online ? () => refreshModelsAndQuotas(true) : undefined,
+      onSelect: (value) => void handleSetConfig(modelOption, value),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelOption, locale, copy.refreshModels, online, refreshModelsAndQuotas]);
+
+  // Fold binary on/off toggles (e.g. Plan mode, Fast mode) into the Mode/Permissions menu like Codex
+  // instead of showing mysterious unlabeled "⚙ 关" chips on the composer bar.
+  // When both Model and Effort exist, fold Effort into the unified Codex-style Model+Effort picker
+  // so both model & reasoning strength live in one control instead of two separate chips.
+  const { primaryConfigs, foldedToggles, combinedEffortOption } = useMemo(() => {
+    const toggles: SessionConfigOption[] = [];
+    const primary: SessionConfigOption[] = [];
+    for (const opt of orderedConfigs) {
+      if (modeOption && isToggleConfigOption(opt)) toggles.push(opt);
+      else primary.push(opt);
+    }
+    const pairedEffort = modelOption
+      ? primary.find((opt) => isEffortConfigOption(opt))
+      : undefined;
+    const visiblePrimary = pairedEffort
+      ? primary.filter((opt) => opt.id !== pairedEffort.id)
+      : primary;
+    return {
+      primaryConfigs: visiblePrimary,
+      foldedToggles: toggles,
+      combinedEffortOption: pairedEffort,
+    };
+  }, [modeOption, modelOption, orderedConfigs]);
 
   const hasSendablePayload =
     Boolean(text.trim()) || attachments.length > 0 || pastedBlocks.length > 0 || quotes.length > 0;
@@ -1660,26 +1753,70 @@ export const SessionComposer = memo(function SessionComposer({
             onCancel={isRunning && online ? handleCancel : undefined}
             leftControls={
               <>
-                {orderedConfigs.map((option) => (
-                  <SessionConfigChipMenu
-                    key={option.id}
-                    agent={session.agent}
-                    option={option}
-                    locale={locale}
-                    disabled={!online || option.values.length <= 1}
-                    onOpen={
-                      option.category === "model" && online
-                        ? () => {
-                            void connection.store
-                              .getState()
-                              .agentModels(session.agent, session.cwd)
-                              .catch(() => {});
-                          }
-                        : undefined
-                    }
-                    onSelect={(val) => void handleSetConfig(option, val)}
-                  />
-                ))}
+                {primaryConfigs.map((option) =>
+                  isToggleConfigOption(option) ? (
+                    <SessionConfigToggleChip
+                      key={option.id}
+                      option={option}
+                      locale={locale}
+                      disabled={!online || option.values.length <= 1}
+                      onToggle={(nextOn) => void handleSetConfig(option, nextOn ? "on" : "off")}
+                    />
+                  ) : (
+                    <SessionConfigChipMenu
+                      key={option.id}
+                      agent={session.agent}
+                      modelLabel={activeModelLabel}
+                      modelSwitch={inlineModelSwitch}
+                      combinedEffort={
+                        option.category === "model" && combinedEffortOption
+                          ? {
+                              option: combinedEffortOption,
+                              locale,
+                              fastToggle: fastToggleOption,
+                              onSelectFastValue: fastToggleOption
+                                ? (nextVal) => void handleSetConfig(fastToggleOption, nextVal)
+                                : undefined,
+                              onSelect: (nextVal) =>
+                                void handleSetConfig(combinedEffortOption, nextVal),
+                            }
+                          : undefined
+                      }
+                      fastToggle={fastToggleOption}
+                      onSelectFastValue={
+                        fastToggleOption
+                          ? (nextVal) => void handleSetConfig(fastToggleOption, nextVal)
+                          : undefined
+                      }
+                      option={option}
+                      toggles={option.id === modeOption?.id ? foldedToggles : undefined}
+                      togglesLabel={t("desktop.composer.modeToggles")}
+                      refreshLabel={copy.refreshModels}
+                      quotas={option.category === "model" ? modelQuotas : undefined}
+                      locale={locale}
+                      disabled={
+                        !online ||
+                        (option.values.length <= 1 &&
+                          !(option.category === "model" && combinedEffortOption) &&
+                          !(option.id === modeOption?.id && foldedToggles.length > 0))
+                      }
+                      onOpen={
+                        option.category === "model" && online
+                          ? () => refreshModelsAndQuotas(false)
+                          : undefined
+                      }
+                      onRefresh={
+                        option.category === "model" && online
+                          ? () => refreshModelsAndQuotas(true)
+                          : undefined
+                      }
+                      onSelect={(val) => void handleSetConfig(option, val)}
+                      onToggleOption={(toggleOpt, nextOn) =>
+                        void handleSetConfig(toggleOpt, nextOn ? "on" : "off")
+                      }
+                    />
+                  ),
+                )}
               </>
             }
             rightControls={
@@ -1749,66 +1886,151 @@ export const SessionComposer = memo(function SessionComposer({
 /**
  * Mandatory E2E contract (`apps/windows/scripts/model-ui-e2e.mjs`):
  * - Trigger: `button.composer-chip[data-category={option.category}]`
- * - Menu popup: `<Menu className="composer-chip-menu">` (`[data-state="open"]`)
- * - Option row: `<MenuRadioItem>` (`[role="menuitemradio"]`) -> `<span className="composer-chip-option"><span>{label}</span>...</span>`
+ * - Menu popup: `.composer-chip-menu[data-state="open"]`
+ * - Option row: `[role="menuitemradio"]` -> `<span className="composer-chip-option"><span>{label}</span>...</span>`
  */
 function SessionConfigChipMenu({
   agent,
+  modelLabel,
+  modelSwitch,
+  combinedEffort,
+  fastToggle,
+  onSelectFastValue,
   option,
+  toggles,
+  togglesLabel,
+  refreshLabel,
+  quotas,
   locale,
   disabled,
   onOpen,
+  onRefresh,
   onSelect,
+  onToggleOption,
 }: {
   agent: string;
+  modelLabel?: string;
+  modelSwitch?: EffortInlineModelSwitch;
+  combinedEffort?: CombinedEffortConfig;
+  fastToggle?: SessionConfigOption;
+  onSelectFastValue?: (value: string) => void;
   option: SessionConfigOption;
+  toggles?: readonly SessionConfigOption[];
+  togglesLabel?: string;
+  refreshLabel?: string;
+  quotas?: readonly ModelQuotaGroup[];
   locale: Locale;
   disabled: boolean;
   onOpen?: () => void;
+  onRefresh?: () => void;
   onSelect: (value: string) => void;
+  onToggleOption?: (toggle: SessionConfigOption, nextOn: boolean) => void;
 }) {
-  const displayLabel = configOptionDisplayLabel(option, locale);
-  const iconName = configCategoryIcon(option.category, option.current);
+  if (option.category === "model") {
+    const heading = formatConfigOptionLabel(option, locale);
+    const defaultBadgeLabel = formatOptionValueName("default", locale);
+    const entries = option.values.map((entry) => ({
+      value: entry.value,
+      label: configValueDisplayName(option, entry, locale),
+      description: formatConfigValueHint(option, entry.value, locale),
+      badge: entry.badge,
+      group: entry.group,
+      isDefault: entry.value === "default",
+    }));
+    return (
+      <ComposerModelPicker
+        agent={agent}
+        locale={locale}
+        menuClassName="composer-chip-menu"
+        optionClassName="composer-chip-option"
+        triggerClassName="composer-chip ls-composer-chip"
+        triggerAriaLabel={heading}
+        dataCategory={option.category}
+        heading={heading}
+        currentValue={option.current}
+        currentLabel={configOptionDisplayLabel(option, locale)}
+        entries={entries}
+        quotas={quotas}
+        disabled={disabled}
+        defaultBadgeLabel={defaultBadgeLabel}
+        refreshLabel={refreshLabel}
+        effort={combinedEffort}
+        onRefresh={onRefresh ?? onOpen}
+        onOpen={onOpen}
+        onSelect={onSelect}
+      />
+    );
+  }
+
+  if (isEffortConfigOption(option)) {
+    return (
+      <ComposerEffortPicker
+        agent={agent}
+        modelLabel={modelLabel}
+        modelSwitch={modelSwitch}
+        fastToggle={fastToggle}
+        onSelectFastValue={onSelectFastValue}
+        menuClassName="composer-chip-menu"
+        triggerClassName="composer-chip ls-composer-chip"
+        option={option}
+        locale={locale}
+        disabled={disabled}
+        onSelect={onSelect}
+      />
+    );
+  }
 
   return (
-    <Menu
-      className="composer-chip-menu"
-      placement="top-start"
-      onOpenChange={(open) => {
-        if (open) onOpen?.();
-      }}
-      trigger={
-        <button
-          type="button"
-          className="composer-chip ls-composer-chip"
-          data-category={option.category}
-          disabled={disabled}
-          aria-label={formatConfigOptionLabel(option, locale)}
-        >
-          {option.category === "model" ? (
-            <AgentMark agent={agent} size="xs" />
-          ) : (
-            <DesktopIcon name={iconName} size="xs" />
-          )}
-          <span>{displayLabel}</span>
-          <DesktopIcon name="chevron-down" size="xs" />
-        </button>
-      }
-    >
-      <MenuRadioGroup value={option.current} onValueChange={onSelect}>
-        {option.values.map((entry) => {
-          const hint = formatConfigValueHint(option, entry.value, locale);
-          return (
-            <MenuRadioItem key={entry.value} value={entry.value}>
-              <span className="composer-chip-option ls-composer-chip-option">
-                <span>{configValueDisplayName(option, entry, locale)}</span>
-                {hint && <span className="ls-composer-chip-desc">{hint}</span>}
-              </span>
-            </MenuRadioItem>
-          );
-        })}
-      </MenuRadioGroup>
-    </Menu>
+    <ComposerModePicker
+      menuClassName="composer-chip-menu"
+      optionClassName="composer-chip-option"
+      triggerClassName="composer-chip ls-composer-chip"
+      option={option}
+      toggles={toggles}
+      togglesLabel={togglesLabel}
+      locale={locale}
+      disabled={disabled}
+      onSelect={onSelect}
+      onToggleOption={onToggleOption}
+    />
+  );
+}
+
+/** Direct one-click toggle chip when a binary option (e.g. Plan / Fast) appears without a parent Mode menu. */
+function SessionConfigToggleChip({
+  option,
+  locale,
+  disabled,
+  onToggle,
+}: {
+  option: SessionConfigOption;
+  locale: Locale;
+  disabled: boolean;
+  onToggle: (nextOn: boolean) => void;
+}) {
+  const isOn = option.current === "on";
+  const label = formatConfigOptionLabel(option, locale);
+  const hint =
+    formatConfigValueHint(option, "on", locale) ??
+    formatConfigOptionDescription(option, locale);
+  const iconName = configCategoryIcon(option.category, option.current, option.id);
+
+  return (
+    <Tooltip content={hint ? `${label} — ${hint}` : label}>
+      <button
+        type="button"
+        className="composer-chip ls-composer-chip"
+        data-category={option.category}
+        data-active={isOn ? "true" : undefined}
+        aria-pressed={isOn}
+        aria-label={label}
+        disabled={disabled}
+        onClick={() => onToggle(!isOn)}
+      >
+        <DesktopIcon name={iconName} size="xs" />
+        <span>{label}</span>
+      </button>
+    </Tooltip>
   );
 }
 

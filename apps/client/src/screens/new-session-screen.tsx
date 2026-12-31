@@ -1,4 +1,11 @@
+import {
+  formatModelTriggerDisplay,
+  formatQuotaRemaining,
+  formatQuotaResetCountdown,
+  groupModelPickerEntries,
+} from "@linkshell/client-core";
 import { displayModelName, type AgentInfo, type MethodResult } from "@linkshell/wire";
+import type { MenuAction } from "@react-native-menu/menu";
 import { router, useLocalSearchParams } from "expo-router";
 import Storage from "expo-sqlite/kv-store";
 import { randomUUID } from "expo-crypto";
@@ -10,7 +17,10 @@ import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { AgentTile } from "@/components/agent-tile";
 import { Icon } from "@/components/icon";
 import { openSession } from "@/components/session-row";
-import { useActions, useClient, useConnection } from "@/lib/client";
+import { useActions, useClient, useConnection, usePooledComputerStatuses } from "@/lib/client";
+import { computerDisplayName, useComputerNames } from "@/lib/computer-names";
+import { listComputers, useComputers } from "@/lib/computers";
+import { LinkDot } from "@/components/status";
 import { baseName, shortPath } from "@/lib/format";
 import { openTerminal, TerminalTile } from "@/components/terminal-row";
 import { AppMenu } from "@/components/app-menu";
@@ -109,7 +119,23 @@ function usable(agent: AgentInfo): boolean {
  */
 export function NewSessionScreen() {
   const insets = usePageInsets();
-  const params = useLocalSearchParams<{ cwd?: string; agent?: string }>();
+  const params = useLocalSearchParams<{ cwd?: string; agent?: string; computerKey?: string }>();
+  const { computer, link } = useConnection();
+  const pooledStatuses = usePooledComputerStatuses();
+  const saved = useComputers((state) => state.saved);
+  const live = useComputers((state) => state.live);
+  const lanHosts = useComputers((state) => state.lanHosts);
+  const relayStatus = useComputers((state) => state.relayStatus);
+  const computerNames = useComputerNames((state) => state.names);
+  const computers = useMemo(() => listComputers({ saved, live, lanHosts }), [saved, live, lanHosts]);
+  const appliedParamComputer = useRef(false);
+  useEffect(() => {
+    if (appliedParamComputer.current || !params.computerKey) return;
+    appliedParamComputer.current = true;
+    if (params.computerKey !== computer.key && computers.some((c) => c.key === params.computerKey)) {
+      useComputers.getState().select(params.computerKey);
+    }
+  }, [params.computerKey, computer.key, computers]);
   const machine = useClient((state) => state.machine);
   const projects = useClient((state) => state.projects);
   const online = useClient((state) => state.status === "online");
@@ -129,7 +155,6 @@ export function NewSessionScreen() {
   };
   const terminal = agentId === TERMINAL;
   const selectedAgent = terminal ? undefined : (agents.find((agent) => agent.id === agentId) ?? agents.find(usable));
-  const { link } = useConnection();
 
   // A directory picked in the browser joins the list, selected.
   const [picked, setPicked] = useState<string | undefined>(params.cwd);
@@ -141,6 +166,16 @@ export function NewSessionScreen() {
     return list;
   }, [projects, picked]);
   const [selectedCwd, setCwd] = useState<string | undefined>(params.cwd);
+  const prevComputerKey = useRef(computer.key);
+  useEffect(() => {
+    if (prevComputerKey.current === computer.key) return;
+    prevComputerKey.current = computer.key;
+    // Only reset cwd when the user switches target computer manually inside the sheet.
+    if (params.computerKey !== computer.key) {
+      setPicked(undefined);
+      setCwd(undefined);
+    }
+  }, [computer.key, params.computerKey]);
   const cwd = newSessionDirectory(selectedCwd, machine?.home);
   const quick = !!machine?.home && cwd === machine.home;
   useEffect(
@@ -166,24 +201,34 @@ export function NewSessionScreen() {
   const [configPick, setConfigPick] = useState<{ link: typeof link; key: string; values: Record<string, string> }>();
   const [modelsRevision, setModelsRevision] = useState(0);
   const agentKey = !terminal && selectedAgent && usable(selectedAgent) ? selectedAgent.id : undefined;
-  const selectedModel = pickedModel?.link === link && pickedModel.agent === agentKey ? pickedModel.model : agentKey ? remembered.agents[agentKey]?.model : undefined;
-  const modelsKey = JSON.stringify([agentKey, cwd, selectedModel, modelsRevision]);
+  const rememberedAgent = agentKey ? remembered.agents[agentKey] : undefined;
+  const queryModel = pickedModel?.link === link && pickedModel.agent === agentKey ? pickedModel.model : rememberedAgent?.model;
+  const modelsKey = JSON.stringify([agentKey, cwd, queryModel, modelsRevision]);
   useEffect(() => {
     if (!online || !agentKey) return;
     let alive = true;
-    void agentModels(agentKey, cwd || undefined, selectedModel).then(
+    void agentModels(agentKey, cwd || undefined, queryModel).then(
       (models) => { if (alive) setListed({ key: modelsKey, link, models }); },
       (reason: unknown) => { if (alive) setListed({ key: modelsKey, link, models: { models: [] }, error: reason instanceof Error ? reason.message : String(reason) }); },
     );
     return () => { alive = false; };
-  }, [agentModels, online, agentKey, cwd, selectedModel, modelsKey, link]);
+  }, [agentModels, online, agentKey, cwd, queryModel, modelsKey, link]);
   const listing = online && agentKey && listed?.key === modelsKey && listed.link === link ? listed : undefined;
   const models = listing?.models;
+  const staleRememberedProvider = Boolean(
+    rememberedAgent?.configEpoch && models?.configEpoch && rememberedAgent.configEpoch !== models.configEpoch,
+  );
+  const selectedModel =
+    pickedModel?.link === link && pickedModel.agent === agentKey
+      ? pickedModel.model
+      : staleRememberedProvider
+        ? undefined
+        : rememberedAgent?.model;
   const model = selectedModel && models?.models.some((entry) => entry.value === selectedModel) ? selectedModel : models?.current;
   const shownModel = models?.models.find((entry) => entry.value === model);
   const modelLabel = (entry: MethodResult<"agents.models">["models"][number]) => (entry.group ? `${entry.group} · ${displayModelName(entry.name)}` : displayModelName(entry.name));
   const configKey = JSON.stringify([agentKey, cwd]);
-  const pickedConfig = { ...(agentKey ? remembered.agents[agentKey]?.config : undefined), ...(configPick?.link === link && configPick.key === configKey ? configPick.values : {}) };
+  const pickedConfig = { ...(staleRememberedProvider ? undefined : rememberedAgent?.config), ...(configPick?.link === link && configPick.key === configKey ? configPick.values : {}) };
   const configOptions = (models?.config ?? []).filter((option) => (option.category === "mode" || option.category === "effort") && option.values.length > 0).map((option) => ({
     ...option,
     current: option.values.some((value) => value.value === pickedConfig[option.id]) ? pickedConfig[option.id]! : option.current,
@@ -287,6 +332,70 @@ export function NewSessionScreen() {
           style={{ flex: 1 }}
           contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 24, gap: 16 }}
         >
+          {computers.length > 1 ? (
+            <AppMenu
+              title={pick({ zh: "在哪台电脑上新建", en: "Create session on", ja: "作成先のコンピュータ" })}
+              shouldOpenOnLongPress={false}
+              onOpenMenu={() => haptics.selection()}
+              actions={computers.map((entry) => {
+                const entryName = computerDisplayName(entry, computerNames);
+                const pooled = pooledStatuses[entry.key];
+                const entryLocked = pooled ? pooled.status === "locked" : entry.kind === "relay" && Boolean(entry.machine.locked);
+                const entryOnline = pooled
+                  ? pooled.status === "online"
+                  : entry.key === computer.key
+                    ? online
+                    : entry.kind === "relay" && relayStatus[entry.gateway] === "online" && entry.machine.online;
+                return {
+                  id: entry.key,
+                  title: entryName,
+                  subtitle: entryLocked
+                    ? pick({ zh: "需要密码", en: "Locked", ja: "ロック中" })
+                    : entryOnline
+                      ? pick({ zh: "在线", en: "Online", ja: "オンライン" })
+                      : pick({ zh: "离线", en: "Offline", ja: "オフライン" }),
+                  image: "laptopcomputer",
+                  state: entry.key === computer.key ? ("on" as const) : ("off" as const),
+                };
+              })}
+              onPressAction={({ nativeEvent }) => {
+                if (nativeEvent.event !== computer.key) {
+                  useComputers.getState().select(nativeEvent.event);
+                }
+              }}
+            >
+              <View
+                accessibilityRole="button"
+                accessibilityLabel={pick({
+                  zh: `目标电脑：${computerDisplayName(computer, computerNames)}`,
+                  en: `Target computer: ${computerDisplayName(computer, computerNames)}`,
+                  ja: `作成先コンピュータ：${computerDisplayName(computer, computerNames)}`,
+                })}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  alignSelf: "flex-start",
+                  gap: 7,
+                  minHeight: 34,
+                  paddingHorizontal: 11,
+                  paddingVertical: 5,
+                  borderRadius: radius.control,
+                  borderCurve: "continuous",
+                  backgroundColor: colors.sheetCard,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: colors.separator,
+                }}
+              >
+                <LinkDot health={online ? "online" : "offline"} />
+                <Icon sf="laptopcomputer" md="laptop_mac" size={13} color={colors.secondaryLabel} />
+                <Text numberOfLines={1} style={[type.footnote, { color: colors.label, fontWeight: "600", maxWidth: 220 }]}>
+                  {computerDisplayName(computer, computerNames)}
+                </Text>
+                <Icon sf="chevron.up.chevron.down" md="unfold_more" size={10} color={colors.tertiaryLabel} weight="semibold" />
+              </View>
+            </AppMenu>
+          ) : null}
+
           {selectedAgent ? <AgentInteractions agent={selectedAgent.id} /> : null}
 
           {/* Unified Launch Card: Agent + Directory + Prompt + Model/Config + Start button */}
@@ -527,18 +636,78 @@ export function NewSessionScreen() {
                     <AppMenu
                       title={pick({ zh: "用哪个模型", en: "Choose a model", ja: "使うモデル" })}
                       shouldOpenOnLongPress={false}
-                      onOpenMenu={() => haptics.selection()}
-                      actions={models.models.map((entry) => ({
-                        id: entry.value,
-                        title: modelLabel(entry),
-                        subtitle: [entry.value === models.current ? pick({ zh: "默认", en: "Default", ja: "デフォルト" }) : undefined, entry.description].filter(Boolean).join(" · ") || undefined,
-                        state: entry.value === model ? ("on" as const) : ("off" as const),
-                        attributes: { disabled: busy },
-                      }))}
+                      onOpenMenu={() => {
+                        haptics.selection();
+                        if (online) setModelsRevision((v) => v + 1);
+                      }}
+                      actions={[
+                        ...groupModelPickerEntries(
+                          models.models.map((entry) => ({
+                            value: entry.value,
+                            label: modelLabel(entry),
+                            description: entry.description,
+                            badge: entry.badge,
+                            group: entry.group,
+                            isDefault: entry.value === models.current,
+                          })),
+                          model ?? "",
+                          locale,
+                          agentKey,
+                        ).map((family): MenuAction => {
+                          if (!family.hasSubmenu) {
+                            const single = family.activeVariant;
+                            return {
+                              id: single.value,
+                              title: family.inlineVariantLabel ? `${family.familyName} ${family.inlineVariantLabel}` : family.familyName,
+                              subtitle: [single.isDefault ? pick({ zh: "默认", en: "Default", ja: "デフォルト" }) : undefined, family.badge, family.info].filter(Boolean).join(" · ") || undefined,
+                              state: single.isCurrent ? ("on" as const) : ("off" as const),
+                              attributes: { disabled: busy },
+                            };
+                          }
+                          return {
+                            id: family.id,
+                            title: family.familyName,
+                            subtitle: [family.inlineVariantLabel, family.badge].filter(Boolean).join(" · ") || undefined,
+                            state: family.isCurrent ? ("on" as const) : ("off" as const),
+                            subactions: family.variants.map((variant) => ({
+                              id: variant.value,
+                              title: variant.variantLabel,
+                              subtitle: [variant.isDefault ? pick({ zh: "默认", en: "Default", ja: "デフォルト" }) : undefined, variant.badge].filter(Boolean).join(" · ") || undefined,
+                              state: variant.isCurrent ? ("on" as const) : ("off" as const),
+                              attributes: { disabled: busy },
+                            })),
+                          };
+                        }),
+                        ...(models.quotas && models.quotas.length > 0
+                          ? [
+                              {
+                                id: "__quotas__",
+                                title: pick({ zh: "查看用量", en: "View usage", ja: "使用量を表示" }),
+                                image: "gauge.medium",
+                                subactions: models.quotas.flatMap((group) =>
+                                  group.windows.map((win, idx) => ({
+                                    id: `__quota__:${group.label}:${idx}`,
+                                    title: `${group.label} · ${win.label}`,
+                                    subtitle: [
+                                      formatQuotaRemaining(win.remainingFraction, locale),
+                                      formatQuotaResetCountdown(win.resetAt, locale),
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · "),
+                                    attributes: { disabled: true },
+                                  })),
+                                ),
+                              },
+                            ]
+                          : []),
+                      ]}
                       onPressAction={({ nativeEvent }) => {
-                        if (!agentKey) return;
+                        if (!agentKey || !nativeEvent.event || nativeEvent.event.startsWith("family:") || nativeEvent.event.startsWith("__quota")) return;
                         setPickedModel({ link, agent: agentKey, model: nativeEvent.event });
-                        sessionPreferences.remember(machine?.machineId, agentKey, { model: nativeEvent.event });
+                        sessionPreferences.remember(machine?.machineId, agentKey, {
+                          model: nativeEvent.event,
+                          ...(models?.configEpoch ? { configEpoch: models.configEpoch } : {}),
+                        });
                       }}
                     >
                       <View
@@ -556,8 +725,13 @@ export function NewSessionScreen() {
                         }}
                       >
                         <Icon sf="cpu" md="memory" size={12} color={colors.secondaryLabel} />
-                        <Text numberOfLines={1} style={[type.caption, { color: colors.label, fontWeight: "600", maxWidth: 140 }]}>
-                          {shownModel ? modelLabel(shownModel) : pick({ zh: "默认模型", en: "Default", ja: "デフォルト" })}
+                        <Text numberOfLines={1} style={[type.caption, { color: colors.label, fontWeight: "600", maxWidth: 160 }]}>
+                          {shownModel
+                            ? (() => {
+                                const fmt = formatModelTriggerDisplay({ value: shownModel.value, label: modelLabel(shownModel), group: shownModel.group }, modelLabel(shownModel), agentKey, locale);
+                                return fmt.variantLabel ? `${fmt.primaryLabel} ${fmt.variantLabel}` : fmt.primaryLabel;
+                              })()
+                            : pick({ zh: "默认模型", en: "Default", ja: "デフォルト" })}
                         </Text>
                         <Icon sf="chevron.down" md="expand_more" size={9} color={colors.tertiaryLabel} weight="semibold" />
                       </View>

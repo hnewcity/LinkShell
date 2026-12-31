@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { emptyView, userMessageText } from "@linkshell/client-core";
+import { emptyView, transcriptAdapter, transcriptCopy, transcriptDocuments, userMessageText } from "@linkshell/client-core";
 import type { GitInfo } from "@linkshell/wire";
 import {
   confirmAndDeleteSession,
@@ -22,6 +22,9 @@ import {
   Menu,
   MenuItem,
   MenuSeparator,
+  MenuLabel,
+  MenuRadioGroup,
+  MenuRadioItem,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -39,13 +42,14 @@ import {
   useClientSelector,
   useSessionConnection,
   useSessionCopy,
+  useSessionUi,
 } from "./session-helpers";
 
-type OutlineFilter = "all" | "questions" | "approvals" | "errors";
+type OutlineFilter = "all" | "questions" | "approvals" | "errors" | "documents";
 
 interface OutlineEntry {
   id: string;
-  kind: "question" | "approval" | "error";
+  kind: "question" | "approval" | "error" | "document";
   label: string;
 }
 
@@ -65,6 +69,8 @@ export function SessionHeaderActions({
   const dialogs = useDialogs();
   const connection = useSessionConnection(computerKey);
   const sessionKey = sessionKeyOf(computerKey, sessionId);
+  const { transcriptMode = "normal" } = useSessionUi(computerKey, sessionId);
+  const words = transcriptCopy(locale);
 
   const online = useClientSelector(connection, (s) => s.status === "online", false);
   const machinePlatform = useClientSelector(
@@ -114,6 +120,7 @@ export function SessionHeaderActions({
   const isLocal = isLocalDesktopConnection(connection);
   const branchName = session.worktree?.branch ?? gitInfo?.branch;
   const driver = viewDriver ?? session.driver;
+  const modes = transcriptAdapter(session.agent).modes;
 
   const openPathWith = async (
     app: "cursor" | "vscode" | "zed" | "reveal" | "terminal",
@@ -249,6 +256,20 @@ export function SessionHeaderActions({
           />
         }
       >
+        {modes.length > 1 && (
+          <>
+            <MenuLabel>{words.view}</MenuLabel>
+            <MenuRadioGroup value={transcriptMode} onValueChange={(value) => {
+              const mode = modes.find((option) => option === value);
+              if (mode) sessionUiStore.getState().setTranscriptMode(sessionKey, mode);
+            }}>
+              {modes.map((mode) => (
+                <MenuRadioItem key={mode} value={mode}>{words[mode]}</MenuRadioItem>
+              ))}
+            </MenuRadioGroup>
+            <MenuSeparator />
+          </>
+        )}
         <MenuItem
           icon="edit"
           disabled={!online}
@@ -394,9 +415,14 @@ function OutlinePopoverBody({
   const closePopover = usePopoverClose();
   const view = useClientSelector(connection, (s) => s.views[sessionId], undefined);
   const safeView = view ?? emptyView(sessionId);
+  const { locale } = useI18n();
+  const agent = useClientSelector(connection, (s) => s.sessions[sessionId]?.agent, undefined);
+  const adapter = transcriptAdapter(agent);
+  const words = transcriptCopy(locale);
 
   const outlineEntries = useMemo<OutlineEntry[]>(() => {
     const list: OutlineEntry[] = [];
+    const documents = transcriptDocuments(safeView.items, adapter, locale);
     for (const item of safeView.items) {
       if (item.kind === "user") {
         const text = userMessageText(item.blocks).trim();
@@ -413,12 +439,13 @@ function OutlinePopoverBody({
           kind: "approval",
           label: item.title,
         });
-      } else if (item.kind === "error") {
-        list.push({
-          id: item.id,
-          kind: "error",
-          label: item.message,
-        });
+      } else if (item.kind === "error" || (item.kind === "tool" && item.status === "failed")) {
+        list.push({ id: item.id, kind: "error", label: item.kind === "error" ? item.message : item.title });
+      } else {
+        const doc = documents.get(item.id);
+        if (doc) {
+          list.push({ id: item.id, kind: "document", label: [doc.title, doc.subtitle].filter(Boolean).join(" · ") });
+        }
       }
     }
     for (const perm of safeView.permissions) {
@@ -429,10 +456,11 @@ function OutlinePopoverBody({
       });
     }
     return list;
-  }, [safeView.items, safeView.permissions]);
+  }, [adapter, locale, safeView.items, safeView.permissions]);
 
   const entries = useMemo(() => {
     if (filter === "all") return outlineEntries;
+    if (filter === "documents") return outlineEntries.filter(e => e.kind === "document");
     if (filter === "questions") {
       return outlineEntries.filter((e) => e.kind === "question");
     }
@@ -447,6 +475,7 @@ function OutlinePopoverBody({
     { id: "questions", label: t("desktop.timeline.outlineQuestions") },
     { id: "approvals", label: t("desktop.timeline.outlineApprovals") },
     { id: "errors", label: t("desktop.timeline.outlineErrors") },
+    ...(adapter.turn !== "default" ? [{ id: "documents" as const, label: words.documents }] : []),
   ];
 
   return (
@@ -489,13 +518,13 @@ function OutlinePopoverBody({
                       : "neutral"
                 }
               >
-                {entry.kind === "error"
+                {entry.kind === "document" ? words.documents : entry.kind === "error"
                   ? t("desktop.timeline.outlineErrors")
                   : entry.kind === "approval"
                     ? t("desktop.timeline.outlineApprovals")
                     : t("desktop.timeline.outlineQuestions")}
               </Badge>
-              <span className="ls-outline-item__label">{entry.label}</span>
+              <span className="ls-outline-item__label" title={entry.label}>{entry.label}</span>
             </button>
           ))
         )}

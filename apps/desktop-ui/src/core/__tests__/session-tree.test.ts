@@ -6,6 +6,7 @@ import {
   crossComputerProjects,
   desktopSessionTree,
   recentSessionEntries,
+  resolvePinnedSidebarEntries,
   sessionFamilies,
   sortComputerSessionsByRecentActivity,
   sortSessionsByRecentActivity,
@@ -530,6 +531,64 @@ describe("consolidateProjectRoot & desktopSessionTree smart root consolidation",
     ]);
     expect(tree.groups[1]!.sessionCount).toBe(5);
   });
+
+  it("never lets external volume containers (/Volumes/Data/project, /Volumes/Data/app) or non-git parent folders swallow child projects", () => {
+    // Matches the exact mobile vs desktop mismatch: sessions directly in /Volumes/Data/project and /Volumes/Data/app,
+    // plus sibling repos beneath them (both with and without gitRoot from older/offline hosts).
+    const legacyProjects: ProjectSummary[] = [
+      makeProject("/Volumes/Data/project", { createdAt: 1_000, sessionCount: 9 }),
+      makeProject("/Volumes/Data/project/Glance", { createdAt: 5_000, sessionCount: 682, branch: "main" }),
+      makeProject("/Volumes/Data/project/Quail", { createdAt: 4_000, sessionCount: 47, branch: "main" }),
+      makeProject("/Volumes/Data/project/ai-passport", { createdAt: 2_000, sessionCount: 2 }),
+      makeProject("/Volumes/Data/app", { createdAt: 1_500, sessionCount: 8 }),
+      makeProject("/Volumes/Data/app/Loupe", { createdAt: 3_500, sessionCount: 4, branch: "main" }),
+      makeProject("/Volumes/Data/app/PhDato", { createdAt: 3_000, sessionCount: 2 }),
+      // Even under a custom non-git workspace name, a non-git parent must not swallow a git child.
+      makeProject("/Volumes/Data/custom-space", { createdAt: 1_200, sessionCount: 1 }),
+      makeProject("/Volumes/Data/custom-space/my-repo", { createdAt: 2_500, sessionCount: 3, branch: "dev" }),
+    ];
+
+    const legacyTree = desktopSessionTree(legacyProjects, []);
+    expect(legacyTree.groups.map((g) => g.name)).toEqual([
+      "Glance",
+      "Quail",
+      "Loupe",
+      "PhDato",
+      "my-repo",
+      "ai-passport",
+      "app",
+      "custom-space",
+      "project",
+    ]);
+    expect(legacyTree.groups.find((g) => g.name === "project")!.sessionCount).toBe(9);
+    expect(legacyTree.groups.find((g) => g.name === "app")!.sessionCount).toBe(8);
+
+    // With host-reported gitRoot, subfolders consolidate into their repo root while sibling repos stay separate.
+    const gitProjects: ProjectSummary[] = [
+      makeProject("/Volumes/Data/project", { createdAt: 1_000, sessionCount: 9 }),
+      makeProject("/Volumes/Data/project/Glance", {
+        createdAt: 5_000,
+        sessionCount: 680,
+        branch: "main",
+        gitRoot: "/Volumes/Data/project/Glance",
+      }),
+      makeProject("/Volumes/Data/project/Glance/apps/ios", {
+        createdAt: 5_100,
+        sessionCount: 2,
+        branch: "main",
+        gitRoot: "/Volumes/Data/project/Glance",
+      }),
+      makeProject("/Volumes/Data/project/Quail", {
+        createdAt: 4_000,
+        sessionCount: 47,
+        branch: "main",
+        gitRoot: "/Volumes/Data/project/Quail",
+      }),
+    ];
+    const gitTree = desktopSessionTree(gitProjects, []);
+    expect(gitTree.groups.map((g) => g.name)).toEqual(["Glance", "Quail", "project"]);
+    expect(gitTree.groups[0]!.sessionCount).toBe(682);
+  });
 });
 
 describe("sidebar sort modes (by project vs by recent activity) & persistence", () => {
@@ -764,5 +823,63 @@ describe("sidebar sort modes (by project vs by recent activity) & persistence", 
     setSessionPinned("desktop:local", "s-old", false);
     expect(isSessionPinned("desktop:local", "s-old")).toBe(false);
     resetDesktopStorageForTests({});
+  });
+
+  it("resolves live pinned sidebar entries in exact pin order across projects and computers while omitting archived sessions", () => {
+    const localProjects: ProjectSummary[] = [
+      makeProject("/Users/dev/newer-proj", { createdAt: 90_000, lastActiveAt: 90_000 }),
+      makeProject("/Users/dev/older-proj", { createdAt: 10_000, lastActiveAt: 20_000 }),
+    ];
+    const localSessions: SessionSummary[] = [
+      makeSession("s-new", "/Users/dev/newer-proj", 90_000, { updatedAt: 90_000 }),
+      makeSession("s-old", "/Users/dev/older-proj/runs/20261231-a/01", 10_000, {
+        updatedAt: 10_000,
+      }),
+      makeSession("s-arch", "/Users/dev/older-proj", 30_000, {
+        updatedAt: 30_000,
+        archived: true,
+      }),
+    ];
+    const remoteProjects: ProjectSummary[] = [
+      makeProject("C:\\Users\\dev\\win-proj", { createdAt: 5_000, lastActiveAt: 5_000 }),
+    ];
+    const remoteSessions: SessionSummary[] = [
+      makeSession("w-old", "C:\\Users\\dev\\win-proj", 5_000, { updatedAt: 5_000 }),
+    ];
+
+    const entries = resolvePinnedSidebarEntries(
+      [
+        "relay:win:w-old",
+        "desktop:local:s-arch",
+        "desktop:local:s-old",
+        "desktop:local:missing",
+        "desktop:local:s-new",
+      ],
+      [
+        {
+          key: "desktop:local",
+          isLocal: true,
+          online: true,
+          loaded: true,
+          projects: localProjects,
+          sessions: localSessions,
+        },
+        {
+          key: "relay:win",
+          online: true,
+          loaded: true,
+          projects: remoteProjects,
+          sessions: remoteSessions,
+        },
+      ],
+    );
+
+    expect(entries.map((entry) => `${entry.computerKey}:${entry.session.id}`)).toEqual([
+      "relay:win:w-old",
+      "desktop:local:s-old",
+      "desktop:local:s-new",
+    ]);
+    expect(entries[0]?.projectName).toBe("win-proj");
+    expect(entries[1]?.projectName).toBe("older-proj");
   });
 });

@@ -35,15 +35,15 @@
 
 ### 桌面端与网页工作台暖中性阶梯（`tokens.css` / `theme.ts`）
 
-- 窗口底面与侧栏：`#f3f2ee` / `#161615`（macOS 透底侧栏 `rgba(243,242,238,0.78)` / `rgba(22,22,21,0.78)`）
-- 主编辑画布 `plain`：`#fcfbf8` / `#1d1d1b`
-- 次级画布 / 检查器 `background` / `sheet`：`#f6f5f1` / `#1a1a18`（`sheet` 深色 `#1f1f1d`）
-- 凹陷区 `inset`：`#eeede8` / `#161614`；代码井 `code`：`#f1f0eb` / `#171715`
-- 卡片 `card`：`#ffffff` / `#232320`；输入区 `composerSurface`：`#ffffff` / `#252421`；用户消息块 `userBubble`：`#f2f0ea` / `#272623`
-- 顶层浮层 `popover` / `sheetCard`：`#ffffff` / `#282724`
+- 窗口底面与侧栏（L0 沉稳底壳）：`#ebe9e2` / `#10100f`（macOS 透底侧栏 `rgba(235,233,226,0.78)` / `rgba(16,16,15,0.78)`）
+- 主编辑画布浮岛 `plain`（L1 独立圆角浮岛）：`#fcfbf8` / `#1a1a18`
+- 次级画布 / 检查器 `background` / `sheet`：`#f4f3ee` / `#161614`（`sheet` 深色 `#1d1d1b`）
+- 凹陷仪器井 `inset`：`#e6e4dd` / `#131311`；代码井 `code`：`#efeee9` / `#151513`
+- 卡片 `card`：`#ffffff` / `#22211f`；输入区 `composerSurface`：`#ffffff` / `#232220`；用户消息块 `userBubble`：`#f1efe8` / `#262522`
+- 顶层浮层 `popover` / `sheetCard`：`#ffffff` / `#262522`
 - 终端井 `terminalBg`：`#faf9f6` / `#161614`，前景 `#1a1918` / `#ebe8e1`（ANSI 16 色对比度均 >= 5.2:1）
 - 文本选区 `::selection`：工作台正文、代码与终端 `selectionBackground` 统一对齐品牌陶土红柔和浅底，保证选中文字对比度清晰可读，不回退到浏览器默认冷蓝选区。
-- 字色层级：`label` `#1a1918` / `#f2f0ea`，`secondaryLabel` `#4a4844` / `#bcb9b0`，`tertiaryLabel` `#64615b` / `#98958c`，`quaternaryLabel` `#8c8880` / `#6b6861`
+- 字色层级：`label` `#171615` / `#f3f1eb`，`secondaryLabel` `#464440` / `#c2bfb6`，`tertiaryLabel` `#605d57` / `#9b988f`，`quaternaryLabel` `#8c8880` / `#6b6861`
 
 中性色按平台：iOS 用系统语义色（`colors.ts`），Android 用 `brand-colors.json` 里同名的字面值，桌面与网页工作台统一用 `apps/desktop-ui/src/theme.ts` 与 `tokens.css` 里的暖中性色（不允许在对话框里另起 `--sys-*` 分叉变量）。浅色和深色模式下 `secondaryLabel` 和 `tertiaryLabel` 在每一种工作台底面上都不低于 4.5:1，`secondaryLabel` 明显深于／亮于 `tertiaryLabel`（`apps/desktop-ui/test/theme-icons.test.ts` 检查）。
 
@@ -92,7 +92,12 @@
   - 全应用不使用通用 AI 星星图标充当头像或装饰，也不在子代理／成员图标外再套彩色圆角方框；仅使用无框 `<AgentMark>`、无框 `<SubagentGlyph>` 与克制的系统线性图标。
 - **链接与下划线规则**：
   - 正文 Markdown 链接使用品牌陶土红并带 1px 轻下划线（`text-underline-offset: 2px`）；按钮、标签页、过滤芯片、成员名与“展开全文”等操作文字常态不加下划线。
-- 阴影克制：常规按钮与卡片保持平整细线（`--ls-shadow-control: none`、`--ls-shadow-card: none`、`--ls-rim-light: none`）；柔和阴影只给浮起层（主画布浮片 `--ls-shadow-island`、输入框 `--ls-shadow-composer`、弹出层 `--ls-shadow-popover`、模态框 `--ls-shadow-modal`）。
+- **运行中状态表现**：会话列表与顶栏上的运行中态不堆砌冗长文字徽标（“运行中”），统一使用陶土红精密动态弧形图标（`<SessionRunningIcon />`）传达进行中状态；“等你确认 / 等你回答 / 出错”保留精炼文字提示。
+- **精密工业光影与立体层次（方案 A：Codex × Linear × Raycast 质感）**：
+  - 主工作台画布与右侧检查器组成圆角浮岛（`--ls-island-radius: 11px`），悬浮于沉稳 L0 底壳之上，带柔和接触投影与极细顶缘受光（`--ls-shadow-island` + `--ls-top-rim`）；
+  - 代码井、终端井、输入框与分段轨道采用微凹陷井（`--ls-elev-well`）；
+  - 按钮、主机切换器、分段滑块、审批卡、电脑硬件卡与 `<Kbd>` 机械键帽采用精密微高光与接触投影（`--ls-elev-control` / `--ls-elev-card` / `--ls-elev-keycap`）；
+  - 对话发送键帽就绪态恢复品牌陶土红（`--ls-accent-fill` + `--ls-elev-accent`）作为全屏视觉焦点，其余高频主按钮保持高对比单色键帽。
 - 图标：全部通过 `<DesktopIcon>`（`apps/desktop-ui/src/icons/`），按桌面光学尺寸与描边校准（`xs 12px / 1.6`，`sm 14px / 1.55` 桌面标准，`md 16px / 1.5`，`lg 18px / 1.45`，`xl 24px / 1.35`）。
 - 焦点环输入模态隔离（Electron / Chromium 规范）：全局维护 `:root[data-focus-modality="keyboard" | "pointer"]`，默认 `pointer`。鼠标点击、触屏点击、`⌘Tab` 窗口切换、系统截屏快捷键或指针触发的程序化焦点恢复绝不给按钮／列表行画出残留外框；仅在用户实际按下键盘导航键（`Tab`、`方向键`、`Home/End` 等非修饰快捷键）时显露 WCAG AA 焦点环。
 - 对话中 AI 回复的 Markdown 图片一律作为独立块级图块（`display: block; inline-size: fit-content`）另起一行左对齐展示（表格单元格内联小图除外），绝不与前文文字挤在同一行造成参差错位。
@@ -113,6 +118,20 @@
 - 跟随系统的“减弱动态效果”。
 
 ## 关键组件
+
+### 会话记录
+
+手机、桌面与网页共用 `packages/client-core/src/transcript.ts` 的展示规则。按会话的 agent 选择，未注册的 agent 沿用通用工作折叠。品牌色、字号和状态含义不随 agent 改变。
+
+- Codex 的过程说明用次级文字，部分回答和最终回答保留正文层级。拟议计划带标题和左侧细线。查看文件、搜索和列目录可以合并为探索摘要，命令和编辑分开。完成后一次展开工作过程即可逐项查看。
+- Claude 按消息间的工具调用分组。会话菜单提供普通、思考、详细视图。思考内容按需展开，详细视图逐项展示工具调用，保留问题、计划、章节和收尾卡片。
+- 提问以问题为标题，来源为次级文字。选中状态用选项前的标记表达。答案和预览是独立的点击区域，展开内容与选项文字对齐。字符图保留等宽排版，HTML 样稿保留作者的颜色和布局。
+- 会话里的录像以名称为主，章节列表的行号靠末端对齐。交互结果使用单层轮廓，来源、展开和查看方式在同一行。行内标明仅在本地交互，展开至全屏或侧栏后提供完整说明。
+- Gemini 保留 ACP 报告的动作标题和位置。连续读取、搜索、执行和网页操作按类别分组，编辑与失败结果单列。
+- 正文内的交互内容保留原位置，明确来源。加载按需进行，无法读取时仍保留相邻正文和工具结果。
+- Antigravity 和 AGY 以焦点或任务名分段，任务标题使用正文色和中等字重。实施计划保留在提出的位置，任务清单跟随进度更新。完整产物可阅读，局部修改展示差异。完成说明中的录像保留文件入口，按需加载，不自动播放。
+- 会话大纲的「产物」按消息定位，同一路径的多次写入按已加载记录编号，区分全文和局部变更。「引用章节」附来源和行号，引用只创建回复草稿。失败项可以从大纲跳转，折叠步骤保留失败计数。
+- 交互内容仅在点击后加载。桌面可将已记录的应用结果放入会话侧栏，手机可全屏查看。历史结果与实时应用使用不同入口，查看历史不执行工具。恢复插件目录时先显示可选应用，明确选择后才运行入口工具。结果缺失、初始化超时或页面进程退出时仍可读原消息。桌面附件中的文本按原文展开，音频按需加载，不自动播放。
 
 ### 审批卡
 

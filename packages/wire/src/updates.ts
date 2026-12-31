@@ -90,7 +90,15 @@ export const sessionConfigOptionSchema = z.object({
   type: z.enum(["select", "boolean"]).optional(),
   category: z.enum(["model", "model_config", "mode", "effort", "other"]).default("other"),
   current: z.string(),
-  values: z.array(z.object({ value: z.string(), name: z.string(), description: z.string().optional(), group: z.string().optional() })),
+  values: z.array(
+    z.object({
+      value: z.string(),
+      name: z.string(),
+      description: z.string().optional(),
+      badge: z.string().optional(),
+      group: z.string().optional(),
+    }),
+  ),
 });
 export type SessionConfigOption = z.infer<typeof sessionConfigOptionSchema>;
 
@@ -123,6 +131,8 @@ const strictSessionUpdateSchema = z.discriminatedUnion("sessionUpdate", [
   z.object({
     sessionUpdate: z.literal("agent_message_chunk"),
     phase: z.enum(["commentary", "partial_answer", "final_answer"]).optional(),
+    /** A proposed plan is streamed Markdown, distinct from the execution checklist. */
+    proposedPlan: z.literal(true).optional(),
     parentToolCallId: z.string().optional(),
     messageId: z.string(),
     content: contentBlockSchema,

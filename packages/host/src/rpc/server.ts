@@ -1,3 +1,4 @@
+import { readCodexVisualization } from "../drivers/codex/visualization.js";
 import { readSystemArtwork } from "../machine-artwork.js";
 import { UsageStatistics } from "../usage.js";
 import { execFile } from "node:child_process";
@@ -20,6 +21,7 @@ import {
   type GatewayStatus,
   type MachineInfo,
   type MachineKeepAwake,
+  type MachineUpgradeStatus,
   type MethodName,
   type MethodResult,
   type NotificationName,
@@ -323,6 +325,12 @@ export interface HostRpcServerOptions {
   terminals: TerminalManager;
   machineInfo: () => MachineInfo;
   renameMachine?: (name: string) => MachineInfo;
+  upgrade?: (params: {
+    action: "check" | "status" | "start";
+    force?: boolean;
+    activeTurns: number;
+    gateway: GatewayStatus;
+  }) => Promise<MachineUpgradeStatus>;
   /** Unix socket for local clients (terminal shims, CLI). */
   socketPath: string;
   /** Run directory where ephemeral `dev.token` (`0600`) is written when `tcpPort` is active. */
@@ -396,6 +404,10 @@ export class HostRpcServer {
   private readonly aliveSockets = new WeakSet<WebSocket>();
   private readonly connections = new Map<RpcPeer, ConnectionContext>();
   private heartbeatTimer?: ReturnType<typeof setInterval>;
+  private upgradeWatchTimer?: ReturnType<typeof setInterval>;
+  private upgradeWatchInFlight = false;
+  private lastUpgradePushSig?: string;
+  private activeUpgradeSnapshot?: MachineUpgradeStatus;
   private boundUnixSocket = false;
   private tcpBoundHost?: string;
   private devToken?: Buffer;
@@ -531,6 +543,22 @@ export class HostRpcServer {
         this.broadcast("machine.changed", info);
         return info;
       },
+      "machine.upgrade": async (params: P<"machine.upgrade">) => {
+        if (!options.upgrade) throw RpcError.app("not_supported", "当前运行方式暂不支持远程更新");
+        const activeTurns = hub.listSessions({ limit: 200 }).sessions.filter((session) => session.state === "running").length;
+        const gateway = this.gateway?.status() ?? { status: "off" as const, devices: [] };
+        const action = params.action ?? "check";
+        const status = await options.upgrade({
+          action,
+          force: params.force,
+          activeTurns,
+          gateway,
+        });
+        if (status.state === "running" || action === "start" || this.activeUpgradeSnapshot) {
+          this.syncUpgradeBroadcast(status, action === "start");
+        }
+        return status;
+      },
       "machine.metrics": () => this.metrics.snapshot(),
       "machine.keepAwake": (params: P<"machine.keepAwake">): MachineKeepAwake => {
         if (!options.keepAwake) return { mode: params.mode ?? "off", active: false };
@@ -541,7 +569,7 @@ export class HostRpcServer {
       "projects.list": async (params: P<"projects.list">) => ({ projects: await hub.listProjects(params.limit) }),
       "sessions.list": (params: P<"sessions.list">) => hub.listSessions(params),
       "sessions.get": (params: P<"sessions.get">) => ({ session: hub.findSession(params.sessionId) }),
-      "agents.models": (params: P<"agents.models">) => hub.agentModels(params.agent, params.cwd, params.model),
+      "agents.models": (params: P<"agents.models">) => hub.agentModels(params.agent, params.cwd, params.model, params.refresh),
       "sessions.create": async (params: P<"sessions.create">) => ({ session: await hub.createSession(params) }),
       "sessions.fork": async (params: P<"sessions.fork">) => ({ session: await hub.fork(params.sessionId, { itemId: params.itemId, worktree: params.worktree }) }),
       "git.info": async (params: P<"git.info">) => ({ git: await hub.gitInfo(params.path) }),
@@ -669,6 +697,8 @@ export class HostRpcServer {
       "sessions.tasks": (params: P<"sessions.tasks">) => ({ tasks: hub.tasks(params.sessionId) }),
       "sessions.taskOutput": (params: P<"sessions.taskOutput">) => hub.taskOutput(params.sessionId, params.taskId, params.before, params.limit),
       "sessions.stopTask": (params: P<"sessions.stopTask">) => hub.stopTask(params.sessionId, params.taskId).then(() => ({})),
+      "sessions.visualization": (params: P<"sessions.visualization">) =>
+        readCodexVisualization(hub.getSession(params.sessionId), params.file),
       "sessions.subagents": (params: P<"sessions.subagents">) => ({ subagents: hub.subagents(params.sessionId) }),
       "sessions.cancelSubagent": async (params: P<"sessions.cancelSubagent">) => { await hub.cancelSubagent(params.sessionId, params.nativeSessionId); return {}; },
       "sessions.subagent": (params: P<"sessions.subagent">) => ({
@@ -995,6 +1025,7 @@ export class HostRpcServer {
   }
 
   async stop(): Promise<void> {
+    this.stopUpgradeWatch();
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = undefined;
@@ -1206,10 +1237,79 @@ export class HostRpcServer {
 
   private readonly listeners = new Map<ConnectionContext, () => void>();
 
+  private upgradeSignature(status: MachineUpgradeStatus): string {
+    return JSON.stringify([
+      status.state,
+      status.phase ?? null,
+      status.progress ?? null,
+      status.updatedAt ?? null,
+      status.detail ?? null,
+      status.message ?? null,
+      status.targetVersion ?? null,
+      status.finishedAt ?? null,
+      status.logTail ?? null,
+    ]);
+  }
+
+  private syncUpgradeBroadcast(status: MachineUpgradeStatus, forceBroadcast = false): void {
+    const sig = this.upgradeSignature(status);
+    if (status.state === "running") {
+      this.activeUpgradeSnapshot = status;
+      this.ensureUpgradeWatch();
+    } else {
+      this.activeUpgradeSnapshot = undefined;
+      this.stopUpgradeWatch();
+    }
+    if (forceBroadcast || sig !== this.lastUpgradePushSig) {
+      this.lastUpgradePushSig = sig;
+      this.broadcast("machine.upgrade", status);
+    }
+  }
+
+  private ensureUpgradeWatch(): void {
+    if (this.upgradeWatchTimer || !this.options.upgrade) return;
+    this.upgradeWatchTimer = setInterval(() => {
+      void this.pollUpgradeWatch();
+    }, 750);
+    this.upgradeWatchTimer.unref?.();
+  }
+
+  private stopUpgradeWatch(): void {
+    if (this.upgradeWatchTimer) {
+      clearInterval(this.upgradeWatchTimer);
+      this.upgradeWatchTimer = undefined;
+    }
+    this.upgradeWatchInFlight = false;
+  }
+
+  private async pollUpgradeWatch(): Promise<void> {
+    if (this.upgradeWatchInFlight || !this.options.upgrade) return;
+    this.upgradeWatchInFlight = true;
+    try {
+      const activeTurns = this.options.hub
+        .listSessions({ limit: 200 })
+        .sessions.filter((session) => session.state === "running").length;
+      const gateway = this.gateway?.status() ?? { status: "off" as const, devices: [] };
+      const status = await this.options.upgrade({
+        action: "status",
+        activeTurns,
+        gateway,
+      });
+      this.syncUpgradeBroadcast(status);
+    } catch {
+      // Transient status read errors do not abort the background upgrade.
+    } finally {
+      this.upgradeWatchInFlight = false;
+    }
+  }
+
   private startPushes(context: ConnectionContext): void {
     const start = this.listeners.get(context);
     this.listeners.delete(context);
     start?.();
+    if (this.activeUpgradeSnapshot?.state === "running") {
+      context.peer.notify("machine.upgrade", this.activeUpgradeSnapshot);
+    }
   }
 
   private unlock(context: ConnectionContext): void {

@@ -34,6 +34,10 @@ import {
   sessionUiStore,
 } from "../src/features/session";
 import { parseSentSlashCommand } from "../src/features/session/ComposerBox";
+import {
+  ComposerEffortPicker,
+  ComposerModelPicker,
+} from "../src/features/session/ComposerConfigPickers";
 import { SessionComposer } from "../src/features/session/SessionComposer";
 import {
   composeTextWithQuotes,
@@ -378,10 +382,14 @@ describe("session conversation & composer UX redesign", () => {
   it("enforces Stage 2 geometry, anchor-scoped agent pill, sticky code headers, Custom Highlight styles, container queries, drop overlay, and touch visibility in session.css", () => {
     const css = readFileSync(SESSION_CSS_PATH, "utf8");
 
-    // 1. Composer chip uses 6px radius (not 999px pill)
+    // 1. Composer chip uses 6px radius (not 999px pill) and stays unified flat transparent text buttons at rest
     const composerChipBlock = css.match(/\.ls-composer-chip,\s*\n\s*\.composer-chip\s*\{[^}]*\}/)?.[0] ?? "";
     expect(composerChipBlock).toContain("border-radius: var(--ls-radius-sm)");
+    expect(composerChipBlock).toContain("background: transparent");
     expect(composerChipBlock).not.toContain("999px");
+    expect(css).not.toContain(".ls-composer-chip--model");
+    expect(css).not.toContain('.ls-composer-chip--effort[data-elevated="true"]');
+    expect(css).not.toContain('.ls-composer-chip[data-tone="warning"]');
 
     // 2. Agent strip uses constant weight 500 + CSS Anchor Positioning sliding pill + reduced-motion guard
     const selectedPillBlock =
@@ -1480,5 +1488,320 @@ describe("session conversation & composer UX redesign", () => {
       URL.createObjectURL = prevCreateObjectUrl;
       URL.revokeObjectURL = prevRevokeObjectUrl;
     }
+  });
+
+  it("supports real pointer dragging, keyboard arrows, and inline model switching in ComposerEffortPicker", () => {
+    const onSelect = vi.fn();
+    const onSelectModel = vi.fn();
+    const option = {
+      id: "reasoning_effort",
+      name: "Reasoning Effort",
+      category: "effort" as const,
+      current: "low",
+      values: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+        { value: "xhigh", name: "Max" },
+      ],
+    };
+
+    act(() => {
+      root.render(
+        <ComposerEffortPicker
+          agent="codex"
+          menuClassName="composer-chip-menu"
+          option={option}
+          locale="zh"
+          modelSwitch={{
+            heading: "选择模型",
+            currentValue: "gpt-5.4",
+            currentLabel: "GPT-5.4",
+            defaultBadgeLabel: "默认",
+            optionClassName: "composer-chip-option",
+            entries: [
+              { value: "gpt-5.3", label: "GPT-5.3" },
+              { value: "gpt-5.4", label: "GPT-5.4" },
+            ],
+            onSelect: onSelectModel,
+          }}
+          onSelect={onSelect}
+        />,
+      );
+    });
+
+    const trigger = container.querySelector<HTMLButtonElement>('button[data-category="effort"]')!;
+    act(() => {
+      trigger.click();
+    });
+
+    const slider = document.querySelector<HTMLDivElement>(".ls-effort-slider")!;
+    expect(slider).not.toBeNull();
+    vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      right: 244,
+      width: 244,
+      top: 0,
+      bottom: 36,
+      height: 36,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    const makePointer = (type: string, clientX: number) =>
+      new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX }) as PointerEvent;
+
+    act(() => {
+      slider.dispatchEvent(makePointer("pointerdown", 24));
+    });
+    expect(slider.dataset.dragging).toBe("true");
+
+    act(() => {
+      slider.dispatchEvent(makePointer("pointermove", 226));
+    });
+    expect(document.querySelector(".ls-effort-card__value")?.textContent).toBe("超高");
+
+    act(() => {
+      slider.dispatchEvent(makePointer("pointerup", 226));
+    });
+    expect(slider.dataset.dragging).toBeUndefined();
+    expect(onSelect).toHaveBeenCalledWith("xhigh");
+    // Optimistic state holds the dragged stop with zero rubber-band snap-back while RPC is in flight
+    expect(slider.getAttribute("aria-valuenow")).toBe("3");
+    expect(document.querySelector(".ls-effort-card__value")?.textContent).toBe("超高");
+
+    // Keyboard arrow support steps cleanly from the optimistic stop
+    act(() => {
+      slider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    expect(onSelect).toHaveBeenCalledWith("high");
+
+    // Clicking the model name link switches into the inline Model List view inside the same popover
+    const modelSwitchBtn = document.querySelector<HTMLButtonElement>(".ls-effort-card__model-btn")!;
+    expect(modelSwitchBtn).not.toBeNull();
+    act(() => {
+      modelSwitchBtn.click();
+    });
+    const modelRows = document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]');
+    expect(modelRows).toHaveLength(2);
+    act(() => {
+      modelRows[0]!.click();
+    });
+    expect(onSelectModel).toHaveBeenCalledWith("gpt-5.3");
+  });
+
+  it("unifies Model + Effort into one Codex-style control with MorphingLabel width transition and keeps E2E model menu hooks intact", () => {
+    const onSelectModel = vi.fn();
+    const onSelectEffort = vi.fn();
+    const onSelectFast = vi.fn();
+    const effortOption = {
+      id: "reasoning_effort",
+      name: "Reasoning Effort",
+      category: "effort" as const,
+      current: "high",
+      values: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+        { value: "xhigh", name: "Max" },
+      ],
+    };
+    const fastToggle = {
+      id: "service_tier",
+      name: "Fast",
+      category: "other" as const,
+      current: "default",
+      values: [
+        { value: "default", name: "Standard" },
+        { value: "fast", name: "Fast" },
+      ],
+    };
+
+    act(() => {
+      root.render(
+        <ComposerModelPicker
+          agent="codex"
+          menuClassName="composer-chip-menu"
+          optionClassName="composer-chip-option"
+          triggerClassName="composer-chip ls-composer-chip"
+          triggerAriaLabel="模型"
+          dataCategory="model"
+          heading="模型"
+          currentValue="gpt-5.4"
+          currentLabel="GPT-5.4"
+          defaultBadgeLabel="默认"
+          entries={[
+            { value: "gpt-5.3", label: "GPT-5.3" },
+            { value: "gpt-5.4", label: "GPT-5.4", isDefault: true },
+          ]}
+          effort={{
+            option: effortOption,
+            locale: "zh",
+            fastToggle,
+            onSelectFastValue: onSelectFast,
+            onSelect: onSelectEffort,
+          }}
+          onSelect={onSelectModel}
+        />,
+      );
+    });
+
+    // Single combined chip carries both model name and morphing effort label
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button.composer-chip[data-category="model"]',
+    )!;
+    expect(trigger).not.toBeNull();
+    expect(trigger.dataset.hasEffort).toBe("true");
+    expect(trigger.textContent).toContain("GPT-5.4");
+    expect(trigger.querySelector(".ls-composer-chip__effort")?.textContent).toBe("高");
+    expect(container.querySelector('button[data-category="effort"]')).toBeNull();
+
+    // Clicking opens ONE popover with BOTH model radio rows and draggable effort slider
+    act(() => {
+      trigger.click();
+    });
+    const popover = document.querySelector<HTMLElement>('.composer-chip-menu[data-state="open"]')!;
+    expect(popover).not.toBeNull();
+    const modelRows = popover.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]');
+    expect(modelRows).toHaveLength(2);
+    expect(modelRows[1]!.getAttribute("aria-checked")).toBe("true");
+
+    const slider = popover.querySelector<HTMLDivElement>(".ls-effort-slider")!;
+    expect(slider).not.toBeNull();
+    expect(popover.querySelector(".ls-effort-section__value")?.textContent).toBe("高");
+
+    // Stepping effort from 高 (1 char) -> 超高 (2 chars) updates both popover & trigger smoothly without closing
+    act(() => {
+      slider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(onSelectEffort).toHaveBeenCalledWith("xhigh");
+    expect(popover.querySelector(".ls-effort-section__value")?.textContent).toBe("超高");
+    expect(trigger.querySelector(".ls-composer-chip__effort")?.textContent).toBe("超高");
+    expect(document.querySelector('.composer-chip-menu[data-state="open"]')).not.toBeNull();
+
+    // Selecting a model invokes onSelectModel and closes the popover (E2E contract)
+    act(() => {
+      modelRows[0]!.click();
+    });
+    expect(onSelectModel).toHaveBeenCalledWith("gpt-5.3");
+    expect(document.querySelector('.composer-chip-menu[data-state="open"]')).toBeNull();
+
+    // CSS guard: MorphingLabel animates inline-size smoothly with reduced-motion fallback
+    const css = readFileSync(SESSION_CSS_PATH, "utf8");
+    expect(css).toContain(".ls-morph-label[data-ready=\"true\"]");
+    expect(css).toContain("transition: inline-size var(--ls-dur-base) var(--ls-ease-snappy)");
+  });
+
+  it("groups multi-variant Antigravity models into family rows with vendor marks, variant submenu flyout, and usage quota card", () => {
+    const onSelectModel = vi.fn();
+    const now = Date.now();
+    const entries = [
+      { value: "MODEL_NEON_LOW", label: "Gemini Neon (Low)", badge: "New" },
+      { value: "MODEL_NEON_MEDIUM", label: "Gemini Neon (Medium)", badge: "New" },
+      { value: "MODEL_NEON_HIGH", label: "Gemini Neon (High)", badge: "New" },
+      { value: "MODEL_NEON_XHIGH", label: "Gemini Neon (XHigh)", badge: "New" },
+      { value: "MODEL_ORCH_NEON", label: "Orchestrator (Neon)", description: "New" },
+      { value: "MODEL_ORCH_CARBON", label: "Orchestrator (Carbon)", description: "New" },
+      { value: "MODEL_CLAUDE_OPUS_LOW", label: "Claude Opus 5.5 (Low)" },
+      { value: "MODEL_CLAUDE_OPUS_MEDIUM", label: "Claude Opus 5.5 (Medium)" },
+      { value: "MODEL_CLAUDE_OPUS_HIGH", label: "Claude Opus 5.5 (High)" },
+    ];
+    const quotas = [
+      {
+        label: "Gemini Models",
+        windows: [
+          { label: "Weekly limit", remainingFraction: 0.65, resetAt: now + 5 * 24 * 3_600_000 },
+          { label: "5h limit", remainingFraction: 0.88, resetAt: now + 46 * 60_000 },
+        ],
+      },
+      {
+        label: "Claude and GPT models",
+        windows: [
+          { label: "Weekly limit", remainingFraction: 0.03, resetAt: now + 4 * 24 * 3_600_000 },
+          { label: "5h limit", remainingFraction: 1, resetAt: now + 5 * 3_600_000 },
+        ],
+      },
+    ];
+
+    act(() => {
+      root.render(
+        <ComposerModelPicker
+          agent="antigravity"
+          locale="zh"
+          menuClassName="composer-chip-menu"
+          optionClassName="composer-chip-option"
+          triggerClassName="composer-chip ls-composer-chip"
+          triggerAriaLabel="模型"
+          dataCategory="model"
+          heading="模型"
+          currentValue="MODEL_NEON_XHIGH"
+          currentLabel="Gemini Neon (XHigh)"
+          defaultBadgeLabel="默认"
+          entries={entries}
+          quotas={quotas}
+          onSelect={onSelectModel}
+        />,
+      );
+    });
+
+    // Trigger shows Gemini sparkle mark + clean family name + inline localized effort ("极高")
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button.composer-chip[data-category="model"]',
+    )!;
+    expect(trigger.querySelector('[data-model-vendor="gemini"]')).not.toBeNull();
+    expect(trigger.textContent).toContain("Gemini Neon");
+    expect(trigger.querySelector(".ls-composer-chip__effort")?.textContent).toBe("极高");
+    expect(trigger.textContent).not.toContain("(XHigh)");
+
+    // Open menu: 9 flat entries collapse into 3 clean family rows
+    act(() => {
+      trigger.click();
+    });
+    const popover = document.querySelector<HTMLElement>('.composer-chip-menu[data-state="open"]')!;
+    const familyRows = [...popover.querySelectorAll<HTMLButtonElement>(".ls-picker-row--model")];
+    expect(familyRows).toHaveLength(3);
+    expect(familyRows[0]!.querySelector('[data-model-vendor="gemini"]')).not.toBeNull();
+    expect(familyRows[0]!.querySelector(".ls-picker-pill")?.textContent).toBe("新");
+    expect(familyRows[0]!.querySelector(".ls-picker-row__variant")?.textContent).toBe("极高");
+    expect(familyRows[1]!.querySelector('[data-model-vendor="orchestrator"]')).not.toBeNull();
+    expect(familyRows[1]!.querySelector(".ls-picker-pill")?.textContent).toBe("新功能");
+    expect(familyRows[2]!.querySelector('[data-model-vendor="claude"]')).not.toBeNull();
+    expect(familyRows[2]!.querySelector(".ls-picker-row__variant")?.textContent).toBe("中");
+
+    // Clicking Claude family row opens the right-side variant submenu; picking "高" selects MODEL_CLAUDE_OPUS_HIGH
+    act(() => {
+      familyRows[2]!.click();
+    });
+    const variantRows = [
+      ...popover.querySelectorAll<HTMLButtonElement>(".ls-picker-flyout--variants [role='menuitemradio']"),
+    ];
+    expect(variantRows.map((b) => b.textContent)).toEqual(["低", "中", "高"]);
+
+    // Opening "查看用量" displays the floating quota card with remaining % and low-quota warning
+    const quotaBtn = popover.querySelector<HTMLButtonElement>(".ls-picker-quota-trigger")!;
+    expect(quotaBtn.textContent).toContain("查看用量");
+    act(() => {
+      quotaBtn.click();
+    });
+    const quotaCard = popover.querySelector<HTMLElement>(".ls-quota-flyout")!;
+    expect(quotaCard).not.toBeNull();
+    expect(quotaCard.textContent).toContain("Gemini Models");
+    expect(quotaCard.textContent).toContain("剩余 65%");
+    expect(quotaCard.textContent).toContain("Claude and GPT models");
+    expect(quotaCard.querySelector('.ls-quota-row__pct[data-tone="danger"]')?.textContent).toBe("剩余 3%");
+
+    // Re-open Claude submenu and pick "高"
+    act(() => {
+      familyRows[2]!.click();
+    });
+    const claudeHigh = popover.querySelectorAll<HTMLButtonElement>(
+      ".ls-picker-flyout--variants [role='menuitemradio']",
+    )[2]!;
+    act(() => {
+      claudeHigh.click();
+    });
+    expect(onSelectModel).toHaveBeenCalledWith("MODEL_CLAUDE_OPUS_HIGH");
+    expect(document.querySelector('.composer-chip-menu[data-state="open"]')).toBeNull();
   });
 });
